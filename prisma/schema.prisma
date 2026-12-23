@@ -68,6 +68,7 @@ model User {
   email        String        @unique
   passwordHash String
   role         UserRole      @default(AGENT)
+  sessions     Session[]
   memberships  Membership[]
   properties   Property[]    @relation("PropertyOwner")
   customers    Customer[]    @relation("CustomerOwner")
@@ -170,6 +171,8 @@ model Customer {
   budgetMax       Decimal?        @db.Decimal(14, 2)
   preferredCity   String?
   preferredType   PropertyType?
+  bedroomsMin     Int?
+  whatsappConsent Boolean @default(false)
   transactionType TransactionType?
   ownerId         String?
   organization    Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
@@ -210,8 +213,11 @@ model WhatsAppAccount {
   label             String
   phoneNumber       String
   phoneNumberId     String
+  templateName      String?
+  templateLanguage  String @default("ar")
   businessAccountId String
   accessTokenEnc    String           @db.Text
+  mode              String @default("CLOUD")
   provider          WhatsAppProvider @default(META_CLOUD_API)
   isActive          Boolean          @default(true)
   organization      Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
@@ -238,4 +244,22 @@ model MessageLog {
 
   @@index([recipientPhone, createdAt])
   @@index([status, createdAt])
+}
+
+model Session {
+  tokenHash      String @id
+  userId         String
+  organizationId String
+  expiresAt      DateTime
+  user           User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  createdAt      DateTime @default(now())
+  @@index([expiresAt])
+  @@index([userId])
+}
+
+model AuthThrottle {
+  key       String @id
+  attempts  Int @default(1)
+  expiresAt DateTime
+  @@index([expiresAt])
 }

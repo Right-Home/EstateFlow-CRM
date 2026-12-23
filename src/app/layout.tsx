@@ -3,14 +3,14 @@ import { PwaRegister } from "./pwa-register";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "EstateFlow CRM",
+  title: "Right Home | EstateFlow CRM",
   description: "Real estate inventory, customer, transaction and WhatsApp management.",
-  applicationName: "EstateFlow CRM",
+  applicationName: "Right Home CRM",
   manifest: "/manifest.webmanifest",
   appleWebApp: {
     capable: true,
     statusBarStyle: "default",
-    title: "EstateFlow",
+    title: "Right Home",
   },
   icons: {
     icon: "/icon.svg",
@@ -22,14 +22,13 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  maximumScale: 1,
   viewportFit: "cover",
-  themeColor: "#1f352c",
+  themeColor: "#153a35",
 };
 
 export default function RootLayout({ children }: Readonly<{ children: React.ReactNode }>) {
   return (
-    <html lang="en">
+    <html lang="ar" dir="rtl">
       <body>
         <PwaRegister />
         {children}
