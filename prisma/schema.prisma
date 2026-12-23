@@ -1,0 +1,162 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  ADMIN
+  MANAGER
+  AGENT
+}
+
+enum PropertyStatus {
+  AVAILABLE
+  RESERVED
+  SOLD
+  RENTED
+  INACTIVE
+}
+
+enum PropertyType {
+  APARTMENT
+  VILLA
+  DUPLEX
+  TOWNHOUSE
+  COMMERCIAL
+  LAND
+  OTHER
+}
+
+enum TransactionType {
+  SALE
+  RENT
+}
+
+enum TransactionStatus {
+  LEAD
+  NEGOTIATION
+  RESERVED
+  COMPLETED
+  CANCELLED
+}
+
+enum WhatsAppProvider {
+  META_CLOUD_API
+}
+
+model User {
+  id           String        @id @default(cuid())
+  name         String
+  email        String        @unique
+  passwordHash String
+  role         UserRole      @default(AGENT)
+  properties   Property[]    @relation("PropertyOwner")
+  customers    Customer[]    @relation("CustomerOwner")
+  transactions Transaction[]
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+}
+
+model Property {
+  id             String        @id @default(cuid())
+  reference      String        @unique
+  title          String
+  description    String?       @db.Text
+  type           PropertyType  @default(APARTMENT)
+  status         PropertyStatus @default(AVAILABLE)
+  transactionType TransactionType
+  price          Decimal       @db.Decimal(14, 2)
+  currency       String        @default("EGP")
+  bedrooms       Int?
+  bathrooms      Int?
+  areaSqm        Decimal?      @db.Decimal(10, 2)
+  city           String
+  district       String?
+  address        String?
+  ownerId        String?
+  owner          User?         @relation("PropertyOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+  transactions   Transaction[]
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  @@index([status, transactionType, city])
+  @@index([price])
+}
+
+model Customer {
+  id             String        @id @default(cuid())
+  name           String
+  phone          String
+  email          String?
+  notes          String?       @db.Text
+  budgetMin      Decimal?      @db.Decimal(14, 2)
+  budgetMax      Decimal?      @db.Decimal(14, 2)
+  preferredCity  String?
+  preferredType  PropertyType?
+  transactionType TransactionType?
+  ownerId        String?
+  owner          User?         @relation("CustomerOwner", fields: [ownerId], references: [id], onDelete: SetNull)
+  transactions   Transaction[]
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+
+  @@index([phone])
+  @@index([preferredCity, transactionType])
+}
+
+model Transaction {
+  id          String            @id @default(cuid())
+  type        TransactionType
+  status      TransactionStatus @default(LEAD)
+  amount      Decimal           @db.Decimal(14, 2)
+  currency    String            @default("EGP")
+  notes       String?           @db.Text
+  customerId  String
+  propertyId  String
+  agentId     String?
+  customer    Customer          @relation(fields: [customerId], references: [id], onDelete: Restrict)
+  property    Property          @relation(fields: [propertyId], references: [id], onDelete: Restrict)
+  agent       User?             @relation(fields: [agentId], references: [id], onDelete: SetNull)
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+
+  @@index([status, type])
+  @@index([customerId, propertyId])
+}
+
+model WhatsAppAccount {
+  id              String           @id @default(cuid())
+  label           String
+  phoneNumber     String
+  phoneNumberId   String           @unique
+  businessAccountId String
+  accessTokenEnc  String           @db.Text
+  provider        WhatsAppProvider @default(META_CLOUD_API)
+  isActive        Boolean          @default(true)
+  messages        MessageLog[]
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  @@index([isActive])
+}
+
+model MessageLog {
+  id                String          @id @default(cuid())
+  whatsappAccountId String
+  recipientPhone    String
+  messageType       String
+  content           String          @db.Text
+  providerMessageId String?         @unique
+  status            String          @default("QUEUED")
+  error             String?         @db.Text
+  whatsappAccount   WhatsAppAccount @relation(fields: [whatsappAccountId], references: [id], onDelete: Restrict)
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  @@index([recipientPhone, createdAt])
+  @@index([status, createdAt])
+}
