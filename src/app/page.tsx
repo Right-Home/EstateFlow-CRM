@@ -1,3 +1,5 @@
+import { PLATFORM_ADMIN_PHONE, PLATFORM_ADMIN_WHATSAPP_URL } from "@/lib/platform-contact";
+
 const modules = [
   { name: "Property inventory", detail: "Track available, reserved, sold and rented units.", count: "01" },
   { name: "Customers & leads", detail: "Organize buyer and tenant requirements in one place.", count: "02" },
@@ -39,6 +41,13 @@ export default function HomePage() {
             </article>
           ))}
         </div>
+        <section className="support-card" aria-label="Platform administrator contact">
+          <div><p className="eyebrow">NEED HELP?</p><h2>Contact platform admin</h2><p>For account setup, subscriptions or technical support.</p></div>
+          <div className="support-actions">
+            <span className="support-phone" dir="ltr">{PLATFORM_ADMIN_PHONE}</span>
+            <a className="support-link" href={PLATFORM_ADMIN_WHATSAPP_URL} target="_blank" rel="noopener noreferrer">Chat with admin on WhatsApp ↗</a>
+          </div>
+        </section>
         <footer>ESTATEFLOW CRM <span>·</span> A WORK IN PROGRESS</footer>
       </section>
     </main>
