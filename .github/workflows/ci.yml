@@ -12,6 +12,9 @@ permissions:
 jobs:
   quality:
     runs-on: ubuntu-latest
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/estateflow_test?schema=public
+      WHATSAPP_TOKEN_ENCRYPTION_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -19,5 +22,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm install
+      - run: npx prisma validate
+      - run: npx prisma generate
       - run: npm run typecheck
       - run: npm test -- --runInBand
