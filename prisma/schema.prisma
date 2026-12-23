@@ -7,15 +7,60 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
-enum UserRole { ADMIN MANAGER AGENT }
-enum MembershipRole { OWNER ADMIN MANAGER AGENT }
-enum OrganizationStatus { TRIAL ACTIVE PAST_DUE SUSPENDED CANCELLED }
-enum SubscriptionPlan { STARTER GROWTH BUSINESS ENTERPRISE }
-enum PropertyStatus { AVAILABLE RESERVED SOLD RENTED INACTIVE }
-enum PropertyType { APARTMENT VILLA DUPLEX TOWNHOUSE COMMERCIAL LAND OTHER }
-enum TransactionType { SALE RENT }
-enum TransactionStatus { LEAD NEGOTIATION RESERVED COMPLETED CANCELLED }
-enum WhatsAppProvider { META_CLOUD_API }
+enum UserRole {
+  ADMIN
+  MANAGER
+  AGENT
+}
+enum MembershipRole {
+  OWNER
+  ADMIN
+  MANAGER
+  AGENT
+}
+enum OrganizationStatus {
+  TRIAL
+  ACTIVE
+  PAST_DUE
+  SUSPENDED
+  CANCELLED
+}
+enum SubscriptionPlan {
+  STARTER
+  GROWTH
+  BUSINESS
+  ENTERPRISE
+}
+enum PropertyStatus {
+  AVAILABLE
+  RESERVED
+  SOLD
+  RENTED
+  INACTIVE
+}
+enum PropertyType {
+  APARTMENT
+  VILLA
+  DUPLEX
+  TOWNHOUSE
+  COMMERCIAL
+  LAND
+  OTHER
+}
+enum TransactionType {
+  SALE
+  RENT
+}
+enum TransactionStatus {
+  LEAD
+  NEGOTIATION
+  RESERVED
+  COMPLETED
+  CANCELLED
+}
+enum WhatsAppProvider {
+  META_CLOUD_API
+}
 
 model User {
   id           String        @id @default(cuid())
