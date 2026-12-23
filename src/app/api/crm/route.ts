@@ -1,0 +1,230 @@
+import { NextRequest, NextResponse } from "next/server";
+import { Prisma } from "@prisma/client";
+import { timingSafeEqual } from "node:crypto";
+import { z } from "zod";
+import { prisma } from "@/lib/prisma";
+import { currentTenant, openSession, closeSession, ApiError, throttle } from "@/lib/crm-auth";
+import { hashPassword, verifyPassword, tokenHash, inventoryState, canChangeDeal, confirmationText } from "@/lib/crm-core";
+import { signupSchema, loginSchema, propertySchema, customerSchema, dealSchema, whatsappSchema } from "@/lib/crm-input";
+import { encryptWhatsAppToken, decryptWhatsAppToken } from "@/lib/whatsapp/token-crypto";
+import { matchPropertyToCustomer } from "@/lib/matching";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+const accountSelect = { id:true, label:true, phoneNumber:true, mode:true, isActive:true, templateName:true, templateLanguage:true } as const;
+const response = (data: unknown, status=200) => NextResponse.json(data, { status, headers: { "Cache-Control":"no-store" } });
+function failure(error: unknown) {
+  if (error instanceof ApiError) return response({ error: error.message }, error.status);
+  if (error instanceof z.ZodError) return response({ error: "راجع الحقول المطلوبة: " + error.issues.map(i => i.path.join(".") + " " + i.message).join("؛ ") }, 400);
+  if (error instanceof Prisma.PrismaClientKnownRequestError) {
+    if (error.code === "P2002") return response({ error:"البيانات مكررة (البريد أو الكود أو رقم واتساب)" }, 409);
+    if (error.code === "P2003") return response({ error:"لا يمكن حذف سجل مرتبط بصفقة أو رسالة" }, 409);
+    if (error.code === "P2034") return response({ error:"حدث تعديل متزامن. حاول مرة أخرى." }, 409);
+  }
+  console.error("CRM request failed", error instanceof Error ? error.name : "UnknownError");
+  return response({ error:"تعذر تنفيذ العملية. تأكد من اتصال قاعدة البيانات وإعدادات الاستضافة." }, 500);
+}
+function assertSameOrigin(req: NextRequest) {
+  // JSON-only endpoint and same-origin browser requests protect cookie-authenticated mutations.
+  if (!req.headers.get("content-type")?.startsWith("application/json")) throw new ApiError(415,"الطلب غير مدعوم");
+  const origin = req.headers.get("origin");
+  if (origin && new URL(origin).host !== req.headers.get("host")) throw new ApiError(403,"مصدر الطلب غير مسموح");
+  if (req.headers.get("sec-fetch-site") === "cross-site") throw new ApiError(403,"مصدر الطلب غير مسموح");
+}
+export async function GET() {
+  try {
+    const tenant = await currentTenant();
+    const where = { organizationId: tenant.organizationId };
+    const [properties,customers,deals,accounts,messages,team] = await Promise.all([
+      prisma.property.findMany({where,orderBy:{createdAt:"desc"}}),
+      prisma.customer.findMany({where,orderBy:{createdAt:"desc"}}),
+      prisma.transaction.findMany({where,orderBy:{createdAt:"desc"}}),
+      prisma.whatsAppAccount.findMany({where,select:accountSelect,orderBy:{createdAt:"desc"}}),
+      prisma.messageLog.findMany({where:{whatsappAccount:{organizationId:tenant.organizationId}},select:{id:true,recipientPhone:true,status:true,createdAt:true,whatsappAccount:{select:{label:true}}},orderBy:{createdAt:"desc"},take:50}),
+      ["OWNER","ADMIN"].includes(tenant.role)?prisma.membership.findMany({where,select:{id:true,role:true,isActive:true,user:{select:{name:true,email:true}}}}):Promise.resolve([]),
+    ]);
+    return response({ tenant,properties,customers,deals,accounts,messages,team });
+  } catch(e) { return failure(e); }
+}
+const requestSchema = z.object({ action:z.string(), id:z.string().max(100).optional(), data:z.unknown().optional() });
+const serial = { isolationLevel: Prisma.TransactionIsolationLevel.Serializable };
+const requireId = (id?: string) => { if (!id) throw new ApiError(400,"السجل مطلوب"); return id; };
+export async function POST(req: NextRequest) {
+  try {
+    assertSameOrigin(req);
+    const {action,id,data} = requestSchema.parse(await req.json());
+    if (action === "signup" || action === "login") {
+      const input = action === "signup" ? signupSchema.parse(data) : loginSchema.parse(data);
+      // On Vercel use its forwarded client address; an email limit applies regardless of IP.
+      const ip = req.headers.get("x-vercel-forwarded-for")?.split(",")[0]?.trim() || req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
+      await throttle(action + ":ip:" + ip, 40);
+      await throttle(action + ":email:" + input.email, 8);
+      if (action === "signup") {
+        const info = signupSchema.parse(data);
+        const setupKey=process.env.RIGHT_HOME_SETUP_KEY;
+        if (!setupKey || setupKey.length<32 || !timingSafeEqual(Buffer.from(tokenHash(setupKey)),Buffer.from(tokenHash(info.setupKey)))) throw new ApiError(403,"مفتاح التأسيس غير صحيح أو غير مهيأ");
+        if(await prisma.organization.findUnique({where:{slug:"right-home"}})) throw new ApiError(409,"تم تأسيس Right Home بالفعل. سجّل الدخول.");
+        const passwordHash = hashPassword(info.password);
+        const created = await prisma.$transaction(async tx => {
+          const user = await tx.user.create({ data:{name:info.name,email:info.email,passwordHash} });
+          const org = await tx.organization.create({ data:{name:"Right Home",slug:"right-home",status:"ACTIVE"} });
+          await tx.membership.create({ data:{userId:user.id,organizationId:org.id,role:"OWNER"} });
+          return { userId:user.id,organizationId:org.id };
+        });
+        await openSession(created.userId,created.organizationId);
+      } else {
+        const user = await prisma.user.findUnique({where:{email:input.email},include:{memberships:{where:{isActive:true,organization:{slug:"right-home",status:{in:["ACTIVE","TRIAL"]}}},orderBy:{createdAt:"asc"},take:1}}});
+        // A fixed dummy hash keeps the work similar for unknown accounts.
+        const dummy = "0".repeat(32) + ":" + "0".repeat(128);
+        const valid = verifyPassword(input.password,user?.passwordHash || dummy);
+        if (!user || !valid || !user.memberships[0]) throw new ApiError(401,"البريد الإلكتروني أو كلمة المرور غير صحيحة");
+        await openSession(user.id,user.memberships[0].organizationId);
+      }
+      return response({ok:true});
+    }
+    if (action === "logout") { await closeSession(); return response({ok:true}); }
+    const tenant = await currentTenant();
+    const organizationId = tenant.organizationId;
+    const scope = { organizationId, id:requireId(id || (action.endsWith(".create") || ["send","password.change"].includes(action) ? "new" : undefined)) };
+    const admin = () => { if (!["OWNER","ADMIN"].includes(tenant.role)) throw new ApiError(403,"هذه العملية للمدير فقط"); };
+    switch(action) {
+      case "team.create": {
+        admin();
+        const input=z.object({name:z.string().trim().min(2).max(120),email:z.string().trim().email().max(254).transform(v=>v.toLowerCase()),password:z.string().min(12).max(128),role:z.enum(["MANAGER","AGENT"])}).parse(data);
+        await prisma.$transaction(async tx=>{
+          const user=await tx.user.create({data:{name:input.name,email:input.email,passwordHash:hashPassword(input.password)}});
+          await tx.membership.create({data:{organizationId,userId:user.id,role:input.role}});
+        });
+        break;
+      }
+      case "team.toggle": {
+        admin(); const member=await prisma.membership.findFirst({where:scope});
+        if(!member || member.role==="OWNER" || member.userId===tenant.userId) throw new ApiError(403,"لا يمكن تعطيل المالك أو الحساب الحالي");
+        await prisma.membership.update({where:{id:member.id,organizationId},data:{isActive:!member.isActive}});
+        if(member.isActive) await prisma.session.deleteMany({where:{userId:member.userId}});
+        break;
+      }
+      case "password.change": {
+        const input=z.object({oldPassword:z.string().min(12).max(128),password:z.string().min(12).max(128)}).parse(data);
+        await throttle("password:"+tenant.userId,8);
+        const user=await prisma.user.findUnique({where:{id:tenant.userId}});
+        if(!user || !verifyPassword(input.oldPassword,user.passwordHash)) throw new ApiError(401,"كلمة المرور الحالية غير صحيحة");
+        await prisma.$transaction([prisma.user.update({where:{id:user.id},data:{passwordHash:hashPassword(input.password)}}),prisma.session.deleteMany({where:{userId:user.id}})]);
+        await openSession(user.id,organizationId); break;
+      }
+      case "property.create":
+      case "property.edit": {
+        const input=propertySchema.parse(data);
+        await prisma.$transaction(async tx=>{
+          if(action.endsWith(".create")) {
+            if (!["AVAILABLE","INACTIVE"].includes(input.status)) throw new ApiError(400,"أضف صفقة لتغيير حالة الحجز أو البيع");
+            await tx.property.create({data:{...input,organizationId,ownerId:tenant.userId,currency:"EGP"}});
+          } else {
+            const old=await tx.property.findFirst({where:scope});
+            if(!old) throw new ApiError(404,"العقار غير موجود");
+            const hasDeal=await tx.transaction.count({where:{organizationId,propertyId:old.id,status:{not:"CANCELLED"}}});
+            if(hasDeal && (old.status!==input.status || old.transactionType!==input.transactionType)) throw new ApiError(409,"لا يمكن تغيير نوع أو حالة عقار مرتبط بصفقة؛ عدّل الصفقة");
+            if(!hasDeal && !["AVAILABLE","INACTIVE"].includes(input.status)) throw new ApiError(400,"أضف صفقة لتغيير حالة الحجز أو البيع");
+            await tx.property.update({where:{id:old.id,organizationId},data:input});
+          }
+        },serial);
+        break;
+      }
+      case "property.delete": {
+        admin(); const result=await prisma.property.deleteMany({where:scope}); if (!result.count) throw new ApiError(404,"العقار غير موجود"); break;
+      }
+      case "customer.create":
+      case "customer.edit": {
+        const input=customerSchema.parse(data);
+        if(action.endsWith(".create")) await prisma.customer.create({data:{...input,organizationId,ownerId:tenant.userId}});
+        else { const result=await prisma.customer.updateMany({where:scope,data:input}); if(!result.count) throw new ApiError(404,"العميل غير موجود"); }
+        break;
+      }
+      case "customer.delete": {
+        admin(); const result=await prisma.customer.deleteMany({where:scope}); if(!result.count) throw new ApiError(404,"العميل غير موجود"); break;
+      }
+      case "deal.create":
+      case "deal.edit": {
+        const input=dealSchema.parse(data);
+        await prisma.$transaction(async tx=>{
+          const [property,customer,old]=await Promise.all([
+            tx.property.findFirst({where:{organizationId,id:input.propertyId}}),
+            tx.customer.findFirst({where:{organizationId,id:input.customerId}}),
+            action.endsWith(".edit") ? tx.transaction.findFirst({where:scope}) : Promise.resolve(null),
+          ]);
+          if(!property || !customer || (action.endsWith(".edit") && !old)) throw new ApiError(404,"العقار أو العميل أو الصفقة غير موجودة");
+          if(old && (old.propertyId!==input.propertyId || old.customerId!==input.customerId || !canChangeDeal(old.status,input.status))) throw new ApiError(409,"لا يمكن تغيير أطراف الصفقة أو التراجع عن صفقة نهائية");
+          if(!old && input.status==="CANCELLED") throw new ApiError(400,"لا يمكن إضافة صفقة ملغاة");
+          const locked=await tx.transaction.findFirst({where:{organizationId,propertyId:property.id,status:{in:["RESERVED","COMPLETED"]},...(old?{id:{not:old.id}}:{})}});
+          if(input.status!=="CANCELLED" && (locked || (!["AVAILABLE","RESERVED"].includes(property.status) && old?.status!=="COMPLETED") || (property.status==="RESERVED" && old?.status!=="RESERVED"))) throw new ApiError(409,"العقار غير متاح أو محجوز لصفقة أخرى");
+          if(old?.status==="COMPLETED" && (Number(old.amount)!==input.amount || old.status!==input.status)) throw new ApiError(409,"لا يمكن تعديل مبلغ صفقة مكتملة");
+          const values={...input,type:property.transactionType,currency:"EGP"};
+          if(old) await tx.transaction.update({where:{id:old.id,organizationId},data:values});
+          else await tx.transaction.create({data:{...values,organizationId,agentId:tenant.userId}});
+          const next=inventoryState(property.transactionType,input.status);
+          if(next) await tx.property.update({where:{id:property.id,organizationId},data:{status:next}});
+          else if(old?.status==="RESERVED" && input.status==="CANCELLED") await tx.property.update({where:{id:property.id,organizationId},data:{status:"AVAILABLE"}});
+        },serial);
+        break;
+      }
+      case "account.create": {
+        admin();
+        const input=whatsappSchema.parse(data);
+        const cloud=input.mode==="CLOUD";
+        if(cloud && !process.env.WHATSAPP_TOKEN_ENCRYPTION_KEY) throw new ApiError(503,"يجب إعداد مفتاح تشفير واتساب في الاستضافة أولاً");
+        await prisma.whatsAppAccount.create({data:{organizationId,label:input.label,phoneNumber:input.phoneNumber,mode:input.mode,
+          phoneNumberId:cloud?input.phoneNumberId:"manual:"+input.phoneNumber,businessAccountId:cloud?input.businessAccountId:"",
+          accessTokenEnc:cloud?encryptWhatsAppToken(input.accessToken):"",templateName:cloud?input.templateName:null,templateLanguage:input.templateLanguage}});
+        break;
+      }
+      case "account.toggle": {
+        admin(); const account=await prisma.whatsAppAccount.findFirst({where:scope}); if(!account) throw new ApiError(404,"الحساب غير موجود");
+        await prisma.whatsAppAccount.update({where:{id:account.id,organizationId},data:{isActive:!account.isActive}}); break;
+      }
+      case "account.delete": {
+        admin(); const result=await prisma.whatsAppAccount.deleteMany({where:scope}); if(!result.count) throw new ApiError(404,"الحساب غير موجود"); break;
+      }
+      case "send": {
+        const input=z.object({customerId:z.string(),propertyId:z.string(),accountId:z.string(),confirmed:z.literal(true)}).parse(data);
+        const [customer,property,account]=await Promise.all([
+          prisma.customer.findFirst({where:{organizationId,id:input.customerId}}),
+          prisma.property.findFirst({where:{organizationId,id:input.propertyId}}),
+          prisma.whatsAppAccount.findFirst({where:{organizationId,id:input.accountId,isActive:true,mode:"CLOUD"}}),
+        ]);
+        if(!customer || !property || !account) throw new ApiError(404,"العميل أو العقار أو رقم الإرسال غير متاح");
+        if(!customer.whatsappConsent) throw new ApiError(400,"يجب تسجيل موافقة العميل على رسائل واتساب");
+        const result=matchPropertyToCustomer({...customer,budgetMin:customer.budgetMin===null?null:Number(customer.budgetMin),budgetMax:customer.budgetMax===null?null:Number(customer.budgetMax)},{...property,price:Number(property.price)});
+        if(!result.matched) throw new ApiError(409,"لم يعد العقار مطابقاً للطلب أو متاحاً");
+        await throttle("send:"+organizationId,50);
+        const version=process.env.WHATSAPP_GRAPH_API_VERSION;
+        if(!version || !/^v\d+\.\d+$/.test(version) || !/^\d+$/.test(account.phoneNumberId) || !account.templateName) throw new ApiError(503,"أكمل إعدادات Meta والقالب المعتمد");
+        const token=decryptWhatsAppToken(account.accessTokenEnc);
+        const amount=Number(property.price).toLocaleString("en-EG",{maximumFractionDigits:2});
+        const message=confirmationText(customer.name,property.title,property.city,amount);
+        const log=await prisma.messageLog.create({data:{whatsappAccountId:account.id,recipientPhone:customer.phone,messageType:"MATCH_TEMPLATE",content:message,status:"QUEUED"}});
+        let providerId:string|undefined;
+        try {
+          const result=await fetch(`https://graph.facebook.com/${version}/${account.phoneNumberId}/messages`,{
+            method:"POST",headers:{Authorization:`Bearer ${token}`,"Content-Type":"application/json"},
+            body:JSON.stringify({messaging_product:"whatsapp",to:customer.phone,type:"template",template:{name:account.templateName,language:{code:account.templateLanguage},components:[{type:"body",parameters:[customer.name,property.title+" — "+property.city,amount+" EGP"].map(text=>({type:"text",text}))}]}}),
+            signal:AbortSignal.timeout(12000),
+          });
+          const body=await result.json();
+          if(!result.ok || typeof body.messages?.[0]?.id!=="string") {
+            await prisma.messageLog.update({where:{id:log.id},data:{status:"FAILED",error:"Provider rejected request"}});
+            throw new ApiError(502,"رفض Meta الرسالة؛ تحقق من الرقم والقالب والصلاحيات");
+          }
+          providerId=body.messages[0].id;
+        } catch(e) {
+          if(e instanceof ApiError) throw e;
+          await prisma.messageLog.update({where:{id:log.id},data:{status:"UNKNOWN",error:"Provider response not confirmed"}});
+          throw new ApiError(502,"تعذر تأكيد حالة الإرسال. تحقق من Meta قبل إعادة المحاولة.");
+        }
+        await prisma.messageLog.update({where:{id:log.id},data:{status:"ACCEPTED",providerMessageId:providerId}});
+        break;
+      }
+      default: throw new ApiError(400,"عملية غير معروفة");
+    }
+    return response({ok:true});
+  } catch(e) { return failure(e); }
+}

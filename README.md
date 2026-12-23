@@ -1,47 +1,37 @@
-# EstateFlow CRM
+# Right Home CRM (EstateFlow)
+نظام داخلي خاص بشركة Right Home، وليس منصة تسجيل شركات عامة. واجهة عربية RTL متجاوبة مع الهاتف وقابلة للإضافة إلى شاشة Android الرئيسية (PWA).
 
-A professional real-estate CRM for managing property inventory, customers, property matching, transactions and multi-number WhatsApp communication.
+## التفعيل الأول عبر Vercel
+1. استخدم المشروع المتصل بهذا المستودع وقاعدة Neon الحالية في متغير `DATABASE_URL`.
+2. أضف متغير بيئة سرياً في Vercel: `RIGHT_HOME_SETUP_KEY`. اختر قيمة عشوائية خاصة بطول 32 حرفاً أو أكثر، ولا تضعها في GitHub.
+3. أعد النشر. سكربت البناء يطبق migrations المسجلة بعد نجاح بناء Next.js في بيئة Vercel Production فقط. لا ينفذ إعادة ضبط أو حذف بيانات. إذا كانت قاعدة البيانات قد أنشئت يدوياً سابقاً، راجع حالة migrations قبل التنفيذ.
+4. افتح التطبيق واضغط "تفعيل النظام لأول مرة"؛ أدخل اسم المدير وبريده وكلمة مرور لا تقل عن 12 حرفاً والمفتاح الخاص. لا يمكن إنشاء شركة أو حساب مالك آخر بعد نجاح التأسيس.
+5. احذف مفتاح التأسيس من متغيرات الاستضافة بعد إنشاء حساب المالك. من الإعدادات، يمكن للمالك إنشاء حسابات موظفين وإيقافها. على الموظف تغيير كلمة مروره الأولية عند تسجيل الدخول.
 
-## Technology
+## الوظائف
+- إضافة وتعديل وحذف عقارات وعملاء (حذف السجلات المرتبطة بصفقات ممنوع، والحذف للمالك فقط).
+- مطابقة العقارات المتاحة مع متطلبات العميل، وتصفية وبحث.
+- إدارة الصفقات من الطلب إلى الحجز والإتمام والإلغاء، مع تحديث حالة العقار تلقائياً ومنع الحجز المزدوج.
+- أرقام واتساب متعددة، مع إمكانية التسجيل اليدوي أو الربط المباشر لكل رقم باستخدام Meta Cloud API.
+- فتح رسالة مطابقة جاهزة في WhatsApp بعد موافقة العميل. اختيار حساب الإرسال اليدوي يعتمد على جهاز الهاتف، ولا يُسجل فتح الرابط كإرسال ناجح.
+- الإرسال المباشر يتطلب `WHATSAPP_TOKEN_ENCRYPTION_KEY` (32 بايت مشفرة Base64)، و`WHATSAPP_GRAPH_API_VERSION` بإصدار تدعمه Meta، ومعرف الرقم وحساب الأعمال ورمز الوصول وقالباً معتمداً بثلاثة متغيرات body بالترتيب: اسم العميل، العقار/المدينة، السعر. يرسل التطبيق فقط عند طلب الموظف وموافقة العميل، ويسجل قبول Meta أو الفشل أو عدم التأكد؛ لا يسجل التسليم النهائي قبل وصول webhook (غير منفذ).
+- لا ترسل مفاتيح Meta أو قاعدة البيانات في المحادثة أو المستودع. لا توجد فوترة أو اشتراكات عامة.
+- حساب المالك والموظفين فقط. كلمات المرور مشفرة تجزئة scrypt، والجلسات برموز عشوائية مخزنة كتجزئة، والتحقق من عضوية Right Home على كل عملية.
 
-- Next.js 15 + React 19 + TypeScript
-- PostgreSQL + Prisma ORM
-- Zod for input validation
-- Jest / Testing Library and Playwright
-- GitHub Actions for continuous integration
+## التشغيل محلياً
+```sh
+npm ci
+cp .env.example .env
+# Configure DATABASE_URL, RIGHT_HOME_SETUP_KEY
+npm run db:generate
+npm run db:deploy
+npm run dev
+```
 
-## Getting started
-
-1. Install Node.js 20.9+ and PostgreSQL.
-2. Copy `.env.example` to `.env` and set `DATABASE_URL`.
-3. Install dependencies with `npm install`.
-4. Generate the Prisma client: `npm run db:generate`.
-5. Create the database schema: `npm run db:migrate`.
-6. Start the app: `npm run dev`.
-
-## Initial domain model
-
-The Prisma schema defines users and roles, property inventory, customers and their requirements, transactions, multiple WhatsApp business accounts, and outbound message logs.
-
-## WhatsApp security
-
-WhatsApp access tokens must be encrypted at rest before account-management endpoints are enabled. Never expose provider tokens to browser code or commit secrets. Production messaging also requires Meta app configuration, webhook verification, consent/opt-in handling and approved templates where required.
-
-## Development status
-
-The first commit establishes the application shell and core relational schema. Authentication, validated CRUD APIs, property matching, WhatsApp account management, webhook processing, and automated test coverage are the next implementation milestones.
-
-## Android installation (PWA)
-
-After deploying the app to an HTTPS domain:
-
-1. Open the deployed URL in Google Chrome on Android.
-2. Open Chrome's three-dot menu.
-3. Choose **Install app** or **Add to Home screen**.
-4. Confirm. EstateFlow appears on the Android home screen and opens in standalone mode.
-
-The PWA includes an app manifest, custom SVG app icons, service-worker registration and an offline fallback. For security, authenticated CRM pages and API responses are deliberately not cached; offline mode displays a reconnect screen instead of exposing stale tenant data.
-
-## Production deployment prerequisites
-
-The repository is not a live hosted service. Before staff can use it on Android, deploy the Next.js application to an HTTPS host, provision PostgreSQL, configure environment secrets, run Prisma migrations, and finish authentication plus tenant-scoped CRM APIs. WhatsApp Cloud API credentials and Meta webhook configuration are also required for real message delivery.
+## الاختبارات
+```sh
+npm run typecheck
+npm test -- --runInBand
+npm run build
+```
+اختبار Playwright المتكامل يتطلب قاعدة **اختبار جديدة خالية** ومفتاح RIGHT_HOME_SETUP_KEY للاختبار، لا تستخدم قاعدة الإنتاج. CI يُنشئ PostgreSQL منفصلاً ويشغل الاختبارات. استرجاع كلمة المرور عبر البريد وwebhook تسليم WhatsApp لم يُنفذا بعد. لا تستخدم بيانات عملاء فعلية قبل التحقق من النشر والصلاحيات والسياسات الداخلية.

@@ -1,30 +1,50 @@
 import { expect, test } from "@playwright/test";
 
-test("home page presents the EstateFlow CRM workspace", async ({ page }) => {
+test("mobile login, health, and PWA", async ({ page, request }) => {
+  await page.setViewportSize({width:390,height:844});
   await page.goto("/");
   await expect(page).toHaveTitle(/EstateFlow CRM/);
-  await expect(page.getByRole("heading", { name: /Every deal/i })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Platform modules" })).toBeVisible();
-});
-
-test("health endpoint reports service status", async ({ request }) => {
-  const response = await request.get("/api/health");
-  expect(response.ok()).toBeTruthy();
-  expect(await response.json()).toMatchObject({ status: "ok", service: "estateflow-crm" });
-});
-
-test("PWA manifest is available with standalone Android display", async ({ request }) => {
-  const response = await request.get("/manifest.webmanifest");
-  expect(response.ok()).toBeTruthy();
-  const manifest = await response.json();
-  expect(manifest.name).toBe("EstateFlow CRM");
+  await expect(page.getByRole("heading",{name:"تسجيل الدخول"})).toBeVisible();
+  await expect(page.getByRole("button",{name:"دخول إلى النظام"})).toBeVisible();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBeTruthy();
+  const health=await request.get("/api/health");
+  expect(health.ok()).toBeTruthy();
+  const manifest=await (await request.get("/manifest.webmanifest")).json();
   expect(manifest.display).toBe("standalone");
   expect(manifest.icons.length).toBeGreaterThan(0);
+  expect((await request.get("/sw.js")).ok()).toBeTruthy();
+  expect((await request.get("/api/crm")).status()).toBe(401);
 });
 
-test("service worker and app icons are served", async ({ request }) => {
-  const worker = await request.get("/sw.js");
-  const icon = await request.get("/icon.svg");
-  expect(worker.ok()).toBeTruthy();
-  expect(icon.ok()).toBeTruthy();
+test("private Right Home workflow with persistent data", async ({ request })=>{
+  const post=(action:string,data?:unknown,id?:string)=>request.post("/api/crm",{data:{action,data,id}});
+  let res=await post("signup",{name:"QA Owner",email:"qa@right-home.test",password:"TestPassword2026!",setupKey:"wrong-key-123456789012345678901234567890"});
+  expect(res.status()).toBe(403);
+  res=await post("signup",{name:"QA Owner",email:"qa@right-home.test",password:"TestPassword2026!",setupKey:process.env.RIGHT_HOME_SETUP_KEY});
+  expect(res.ok()).toBeTruthy();
+  res=await post("property.create",{reference:"TEST-1",title:"Test apartment",type:"APARTMENT",transactionType:"SALE",city:"القاهرة",price:1000000,bedrooms:3});
+  expect(res.ok()).toBeTruthy();
+  res=await post("customer.create",{name:"QA Customer",phone:"01012345678",preferredCity:"القاهرة",preferredType:"APARTMENT",transactionType:"SALE",budgetMax:1100000,bedroomsMin:2});
+  expect(res.ok()).toBeTruthy();
+  let data=await (await request.get("/api/crm")).json();
+  expect(data.properties).toHaveLength(1);expect(data.customers).toHaveLength(1);
+  const propertyId=data.properties[0].id,customerId=data.customers[0].id;
+  res=await post("deal.create",{propertyId,customerId,amount:1000000,status:"RESERVED"});
+  expect(res.ok()).toBeTruthy();
+  data=await (await request.get("/api/crm")).json();
+  expect(data.properties[0].status).toBe("RESERVED");
+  expect((await post("deal.create",{propertyId,customerId,amount:1000000,status:"RESERVED"})).status()).toBe(409);
+  expect((await post("deal.edit",{propertyId,customerId,amount:1000000,status:"CANCELLED"},data.deals[0].id)).ok()).toBeTruthy();
+  data=await (await request.get("/api/crm")).json();
+  expect(data.properties[0].status).toBe("AVAILABLE");
+  expect((await post("deal.create",{propertyId,customerId,amount:1000000,status:"COMPLETED"})).ok()).toBeTruthy();
+  data=await (await request.get("/api/crm")).json();expect(data.properties[0].status).toBe("SOLD");
+  expect((await post("account.create",{label:"Sales 1",phoneNumber:"01012345678",mode:"MANUAL"})).ok()).toBeTruthy();
+  expect((await post("account.create",{label:"Sales 2",phoneNumber:"01112345678",mode:"MANUAL"})).ok()).toBeTruthy();
+  expect((await post("team.create",{name:"QA Agent",email:"agent@right-home.test",password:"AgentPassword2026!",role:"AGENT"})).ok()).toBeTruthy();
+  expect((await post("logout")).ok()).toBeTruthy();
+  expect((await request.get("/api/crm")).status()).toBe(401);
+  expect((await post("login",{email:"agent@right-home.test",password:"AgentPassword2026!"})).ok()).toBeTruthy();
+  expect((await post("property.delete",undefined,propertyId)).status()).toBe(403);
+  data=await (await request.get("/api/crm")).json();expect(data.accounts).toHaveLength(2);expect(data.team).toHaveLength(0);
 });

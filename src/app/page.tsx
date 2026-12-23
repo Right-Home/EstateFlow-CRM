@@ -1,55 +1,127 @@
+"use client";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { PLATFORM_ADMIN_PHONE, PLATFORM_ADMIN_WHATSAPP_URL } from "@/lib/platform-contact";
+import { matchPropertyToCustomer } from "@/lib/matching";
 
-const modules = [
-  { name: "Property inventory", detail: "Track available, reserved, sold and rented units.", count: "01" },
-  { name: "Customers & leads", detail: "Organize buyer and tenant requirements in one place.", count: "02" },
-  { name: "Property matching", detail: "Match customer budgets and preferences to inventory.", count: "03" },
-  { name: "Transactions", detail: "Follow each deal from first lead to completion.", count: "04" },
-  { name: "WhatsApp workspace", detail: "Connect and manage multiple business numbers.", count: "05" },
-];
-
-export default function HomePage() {
-  return (
-    <main className="shell">
-      <aside className="sidebar">
-        <div className="brand-mark">E</div>
-        <div className="brand-name">EstateFlow<span>CRM</span></div>
-        <div className="side-label">WORKSPACE</div>
-        <a className="nav-item active" href="#overview">Overview</a>
-        <a className="nav-item" href="#modules">Properties</a>
-        <a className="nav-item" href="#modules">Customers</a>
-        <a className="nav-item" href="#modules">Transactions</a>
-        <a className="nav-item" href="#modules">WhatsApp</a>
-        <div className="sidebar-footer">REAL ESTATE OPERATIONS<br />Built for teams</div>
-      </aside>
-      <section className="main-content" id="overview">
-        <header className="topbar"><span>Workspace / Overview</span><span className="status"><i /> Foundation setup</span></header>
-        <div className="hero">
-          <p className="eyebrow">REAL ESTATE MANAGEMENT PLATFORM</p>
-          <h1>Every deal.<br /><em>In one place.</em></h1>
-          <p className="intro">A unified workspace for property inventory, customer relationships, deal progress and WhatsApp communication.</p>
-          <div className="hero-meta"><span>ESTATEFLOW CRM</span><span>PROJECT FOUNDATION · 01</span></div>
-        </div>
-        <div className="section-heading" id="modules"><div><p className="eyebrow">CORE WORKSPACE</p><h2>Platform modules</h2></div><span className="module-count">05 MODULES</span></div>
-        <div className="module-grid">
-          {modules.map((module) => (
-            <article className="module-card" key={module.count}>
-              <span className="module-number">{module.count}</span>
-              <h3>{module.name}</h3>
-              <p>{module.detail}</p>
-              <span className="card-arrow">↗</span>
-            </article>
-          ))}
-        </div>
-        <section className="support-card" aria-label="Platform administrator contact">
-          <div><p className="eyebrow">NEED HELP?</p><h2>Contact platform admin</h2><p>For account setup, subscriptions or technical support.</p></div>
-          <div className="support-actions">
-            <span className="support-phone" dir="ltr">{PLATFORM_ADMIN_PHONE}</span>
-            <a className="support-link" href={PLATFORM_ADMIN_WHATSAPP_URL} target="_blank" rel="noopener noreferrer">Chat with admin on WhatsApp ↗</a>
-          </div>
-        </section>
-        <footer>ESTATEFLOW CRM <span>·</span> A WORK IN PROGRESS</footer>
-      </section>
-    </main>
-  );
+type Property = {id:string;reference:string;title:string;type:string;transactionType:"SALE"|"RENT";status:"AVAILABLE"|"RESERVED"|"SOLD"|"RENTED"|"INACTIVE";price:string;city:string;district:string|null;description:string|null;bedrooms:number|null;bathrooms:number|null;areaSqm:string|null};
+type Customer = {id:string;name:string;phone:string;email:string|null;notes:string|null;budgetMin:string|null;budgetMax:string|null;preferredCity:string|null;preferredType:string|null;transactionType:"SALE"|"RENT"|null;bedroomsMin:number|null;whatsappConsent:boolean};
+type Deal = {id:string;customerId:string;propertyId:string;type:"SALE"|"RENT";status:string;amount:string;notes:string|null};
+type Account = {id:string;label:string;phoneNumber:string;mode:"MANUAL"|"CLOUD";isActive:boolean};
+type Message = {id:string;recipientPhone:string;status:string;createdAt:string;whatsappAccount:{label:string}};
+type Team = {id:string;role:string;isActive:boolean;user:{name:string;email:string}};
+type Workspace = {tenant:{role:string;organization:{name:string};user:{name:string;email:string}};properties:Property[];customers:Customer[];deals:Deal[];accounts:Account[];messages:Message[];team:Team[]};
+type Section = "dashboard"|"properties"|"customers"|"matches"|"deals"|"whatsapp"|"settings";
+type Field = {key:string;label:string;type?:"text"|"number"|"email"|"password"|"select"|"textarea"|"checkbox"|"tel";options?:{value:string;label:string}[];required?:boolean;disabled?:boolean;placeholder?:string;min?:number};
+type Values = Record<string,string|boolean>;
+type Editor = {kind:"property"|"customer"|"deal"|"account"|"team"|"password";id?:string;values:Values};
+const labels:Record<string,string>={APARTMENT:"شقة",VILLA:"فيلا",DUPLEX:"دوبلكس",TOWNHOUSE:"تاون هاوس",COMMERCIAL:"تجاري",LAND:"أرض",OTHER:"أخرى",SALE:"بيع",RENT:"إيجار",AVAILABLE:"متاح",RESERVED:"محجوز",SOLD:"مباع",RENTED:"مؤجر",INACTIVE:"غير نشط",LEAD:"طلب جديد",NEGOTIATION:"تفاوض",COMPLETED:"مكتملة",CANCELLED:"ملغاة",ACTIVE:"مفعّل",OWNER:"المالك",ADMIN:"مدير",MANAGER:"مشرف",AGENT:"موظف مبيعات",MANUAL:"يدوي",CLOUD:"Meta Cloud",ACCEPTED:"قبلتها Meta",FAILED:"فشلت",UNKNOWN:"غير مؤكدة",QUEUED:"قيد المعالجة"};
+const nav: {id:Section;label:string;icon:string}[]=[{id:"dashboard",label:"نظرة عامة",icon:"⌂"},{id:"properties",label:"العقارات",icon:"▦"},{id:"customers",label:"العملاء",icon:"◎"},{id:"matches",label:"المطابقات",icon:"◇"},{id:"deals",label:"الصفقات",icon:"↔"},{id:"whatsapp",label:"واتساب",icon:"◉"},{id:"settings",label:"الإعدادات",icon:"⚙"}];
+const options=(values:string[],blank=false)=>[...(blank?[{value:"",label:"أي نوع"}]:[]),...values.map(value=>({value,label:labels[value]||value}))];
+const types=["APARTMENT","VILLA","DUPLEX","TOWNHOUSE","COMMERCIAL","LAND","OTHER"];
+const statuses=["AVAILABLE","RESERVED","SOLD","RENTED","INACTIVE"];
+const deals=["LEAD","NEGOTIATION","RESERVED","COMPLETED","CANCELLED"];
+const money=(v:string|number|null|undefined)=>v==null||v===""?"—":Number(v).toLocaleString("ar-EG",{maximumFractionDigits:2})+" ج.م";
+const display=(v:string|null|undefined)=>v?labels[v]||v:"—";
+const num=(v:string|null)=>v===null?null:Number(v);
+const makeValues=(obj:object):Values=>Object.fromEntries(Object.entries(obj).map(([k,v])=>[k,typeof v==="boolean"?v:v==null?"":String(v)]));
+const empty:Record<Editor["kind"],Values>={
+  property:{reference:"",title:"",type:"APARTMENT",transactionType:"SALE",price:"",city:"",district:"",description:"",bedrooms:"",bathrooms:"",areaSqm:"",status:"AVAILABLE"},
+  customer:{name:"",phone:"",email:"",notes:"",budgetMin:"",budgetMax:"",preferredCity:"",preferredType:"",transactionType:"",bedroomsMin:"",whatsappConsent:false},
+  deal:{customerId:"",propertyId:"",status:"LEAD",amount:"",notes:""},
+  account:{label:"",phoneNumber:"",mode:"MANUAL",phoneNumberId:"",businessAccountId:"",accessToken:"",templateName:"",templateLanguage:"ar"},
+  team:{name:"",email:"",password:"",role:"AGENT"},
+  password:{oldPassword:"",password:""},
+};
+const editorNames={property:"عقار",customer:"عميل",deal:"صفقة",account:"رقم واتساب",team:"موظف",password:"كلمة المرور"};
+function Brand(){return <div className="brand"><span className="brand-mark" aria-hidden="true">RH</span><div><strong>RIGHT HOME</strong><small>REAL ESTATE CRM</small></div></div>}
+function Badge({value}:{value:string}){return <span className={"badge "+(["AVAILABLE","COMPLETED","ACCEPTED","ACTIVE"].includes(value)?"good":["RESERVED","NEGOTIATION","QUEUED","LEAD"].includes(value)?"warn":["CANCELLED","FAILED","INACTIVE"].includes(value)?"muted":"neutral")}>{display(value)}</span>}
+function Empty({text,action,onClick}:{text:string;action?:string;onClick?:()=>void}){return <div className="empty"><span>◇</span><p>{text}</p>{action&&<button className="primary" onClick={onClick}>{action}</button>}</div>}
+async function api(action:string,data?:unknown,id?:string){
+  const res=await fetch("/api/crm",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action,data,id})});
+  const body=await res.json();
+  if(!res.ok)throw new Error(body.error||"تعذر تنفيذ العملية");
+}
+function FieldInput({field,value,onChange}:{field:Field;value:string|boolean|undefined;onChange:(v:string|boolean)=>void}){
+  if(field.type==="checkbox") return <label className="check"><input type="checkbox" checked={Boolean(value)} onChange={e=>onChange(e.target.checked)}/>{field.label}</label>;
+  return <label className={field.type==="textarea"?"field wide":"field"}><span>{field.label}{field.required?" *":""}</span>{field.type==="select"?<select value={String(value??"")} onChange={e=>onChange(e.target.value)} required={field.required} disabled={field.disabled}>{field.options?.map(o=><option key={o.value} value={o.value}>{o.label}</option>)}</select>:field.type==="textarea"?<textarea value={String(value??"")} onChange={e=>onChange(e.target.value)} placeholder={field.placeholder} rows={3}/>:<input type={field.type||"text"} value={String(value??"")} onChange={e=>onChange(e.target.value)} required={field.required} disabled={field.disabled} placeholder={field.placeholder} min={field.min} step={field.type==="number"?"any":undefined} minLength={field.type==="password"?12:undefined} autoComplete={field.type==="password"?"new-password":undefined}/>}</label>;
+}
+export default function Home(){
+  const [workspace,setWorkspace]=useState<Workspace|null>(null);
+  const [loading,setLoading]=useState(true),[busy,setBusy]=useState(false);
+  const [error,setError]=useState(""),[notice,setNotice]=useState("");
+  const [section,setSection]=useState<Section>("dashboard");
+  const [setup,setSetup]=useState(false),[auth,setAuth]=useState<Values>({name:"",email:"",password:"",setupKey:""});
+  const [editor,setEditor]=useState<Editor|null>(null);
+  const [query,setQuery]=useState(""),[statusFilter,setStatusFilter]=useState("");
+  const [customerFilter,setCustomerFilter]=useState("");
+  const [sender,setSender]=useState("");
+  const refresh=useCallback(async()=>{
+    const res=await fetch("/api/crm",{cache:"no-store"});
+    if(res.status===401){setWorkspace(null);return;}
+    const body=await res.json();
+    if(!res.ok)throw new Error(body.error||"تعذر تحميل البيانات");
+    setWorkspace(body as Workspace);
+  },[]);
+  useEffect(()=>{refresh().catch(e=>setError(e.message)).finally(()=>setLoading(false));},[refresh]);
+  const navigate=(id:Section)=>{setSection(id);setQuery("");setStatusFilter("");setNotice("");setError("");};
+  const perform=async(action:string,data?:unknown,id?:string,message="تم الحفظ بنجاح")=>{
+    setBusy(true);setError("");setNotice("");
+    try{await api(action,data,id);await refresh();setNotice(message);return true;}
+    catch(e){setError(e instanceof Error?e.message:"حدث خطأ");return false;}
+    finally{setBusy(false);}
+  };
+  const authSubmit=async(e:FormEvent)=>{e.preventDefault();if(await perform(setup?"signup":"login",auth,undefined,"أهلاً بك في Right Home")){setAuth({name:"",email:"",password:"",setupKey:""});setSetup(false);}};
+  const open=(kind:Editor["kind"],obj?:object,id?:string)=>{setError("");setEditor({kind,id,values:{...empty[kind],...(obj?makeValues(obj):{})}});};
+  const change=(key:string,value:string|boolean)=>setEditor(e=>e?{...e,values:{...e.values,[key]:value,...(e.kind==="deal"&&key==="propertyId"?{amount:workspace?.properties.find(p=>p.id===value)?.price||""}:{})}}:null);
+  const propertyList=workspace?.properties||[], customerList=workspace?.customers||[], dealList=workspace?.deals||[];
+  const canAdmin=workspace?.tenant.role==="OWNER"||workspace?.tenant.role==="ADMIN";
+  const matches=useMemo(()=>{if(!workspace)return [];return workspace.customers.flatMap(c=>workspace.properties.map(p=>({customer:c,property:p,result:matchPropertyToCustomer({...c,budgetMin:num(c.budgetMin),budgetMax:num(c.budgetMax)},{...p,price:Number(p.price)})})).filter(m=>m.result.matched)).sort((a,b)=>b.result.score-a.result.score||Number(a.property.price)-Number(b.property.price));},[workspace]);
+  const filtered=(...parts:(string|null|undefined)[])=>parts.join(" ").toLowerCase().includes(query.trim().toLowerCase());
+  const fields=():Field[]=>{
+    if(!editor)return [];
+    const v=editor.values;
+    switch(editor.kind){
+      case "property":return [{key:"reference",label:"كود العقار",required:true,placeholder:"RH-001"},{key:"title",label:"اسم العقار",required:true},{key:"type",label:"نوع العقار",type:"select",options:options(types)},{key:"transactionType",label:"نوع العملية",type:"select",options:options(["SALE","RENT"])},{key:"price",label:"السعر بالجنيه",type:"number",required:true,min:1},{key:"status",label:"الحالة",type:"select",options:options(statuses),disabled:["RESERVED","SOLD","RENTED"].includes(String(v.status))},{key:"city",label:"المدينة",required:true},{key:"district",label:"الحي / المشروع"},{key:"areaSqm",label:"المساحة م²",type:"number",min:0},{key:"bedrooms",label:"غرف النوم",type:"number",min:0},{key:"bathrooms",label:"الحمامات",type:"number",min:0},{key:"description",label:"تفاصيل العقار",type:"textarea"}];
+      case "customer":return [{key:"name",label:"اسم العميل",required:true},{key:"phone",label:"الهاتف / واتساب",type:"tel",required:true,placeholder:"01012345678"},{key:"email",label:"البريد الإلكتروني",type:"email"},{key:"preferredCity",label:"المدينة المطلوبة"},{key:"preferredType",label:"نوع العقار",type:"select",options:options(types,true)},{key:"transactionType",label:"نوع الطلب",type:"select",options:options(["SALE","RENT"],true)},{key:"budgetMin",label:"أقل ميزانية",type:"number",min:0},{key:"budgetMax",label:"أقصى ميزانية",type:"number",min:0},{key:"bedroomsMin",label:"أقل عدد غرف",type:"number",min:0},{key:"notes",label:"ملاحظات",type:"textarea"},{key:"whatsappConsent",label:"وافق العميل على استقبال رسائل واتساب",type:"checkbox"}];
+      case "deal":return [{key:"customerId",label:"العميل",type:"select",required:true,disabled:!!editor.id,options:[{value:"",label:"اختر العميل"},...customerList.map(c=>({value:c.id,label:c.name}))]},{key:"propertyId",label:"العقار",type:"select",required:true,disabled:!!editor.id,options:[{value:"",label:"اختر العقار"},...propertyList.filter(p=>p.status==="AVAILABLE"||p.id===v.propertyId).map(p=>({value:p.id,label:p.reference+" – "+p.title}))]},{key:"amount",label:"قيمة الصفقة",type:"number",required:true,min:1,disabled:v.status==="COMPLETED"&&!!editor.id},{key:"status",label:"حالة الصفقة",type:"select",options:options(deals)},{key:"notes",label:"ملاحظات",type:"textarea"}];
+      case "account":return [{key:"label",label:"اسم الحساب / الموظف",required:true},{key:"phoneNumber",label:"رقم واتساب",type:"tel",required:true},{key:"mode",label:"طريقة الإرسال",type:"select",options:options(["MANUAL","CLOUD"])},...(v.mode==="CLOUD"?[{key:"phoneNumberId",label:"Meta Phone Number ID",required:true},{key:"businessAccountId",label:"Business Account ID",required:true},{key:"accessToken",label:"Access Token",type:"password" as const,required:true},{key:"templateName",label:"اسم قالب Meta المعتمد",required:true},{key:"templateLanguage",label:"لغة القالب",required:true}]:[])];
+      case "team":return [{key:"name",label:"اسم الموظف",required:true},{key:"email",label:"بريد الدخول",type:"email",required:true},{key:"password",label:"كلمة مرور أولية (12 حرفاً على الأقل)",type:"password",required:true},{key:"role",label:"الدور",type:"select",options:options(["MANAGER","AGENT"])}];
+      case "password":return [{key:"oldPassword",label:"كلمة المرور الحالية",type:"password",required:true},{key:"password",label:"كلمة المرور الجديدة",type:"password",required:true}];
+    }
+  };
+  const save=async(e:FormEvent)=>{
+    e.preventDefault();if(!editor)return;
+    const data:Record<string,unknown>={...editor.values};
+    for(const field of fields()) if(field.type==="number")data[field.key]=data[field.key]===""?null:Number(data[field.key]);
+    if(editor.kind==="customer"){for(const key of ["preferredType","transactionType"])if(!data[key])data[key]=null;}
+    const action=editor.kind==="password"?"password.change":editor.kind+(editor.id?".edit":".create");
+    if(await perform(action,data,editor.id)){setEditor(null);}
+  };
+  const remove=async(kind:string,id:string)=>{if(window.confirm("هل تريد حذف هذا السجل؟ لا يمكن التراجع."))await perform(kind+".delete",undefined,id,"تم الحذف");};
+  const whatsapp=(m:typeof matches[number],cloud:boolean)=>{
+    if(!m.customer.whatsappConsent){setError("سجّل موافقة العميل أولاً من صفحة العملاء");return;}
+    if(cloud){
+      if(!sender){setError("اختر رقم إرسال Meta مفعّلاً أولاً");return;}
+      if(window.confirm("إرسال تأكيد المطابقة إلى "+m.customer.name+" عبر WhatsApp؟"))void perform("send",{customerId:m.customer.id,propertyId:m.property.id,accountId:sender,confirmed:true},undefined,"قبلت Meta طلب الإرسال؛ لم يتم تأكيد التسليم بعد");
+    }else{
+      const text="مرحباً "+m.customer.name+"، وجدنا عقاراً مطابقاً لطلبك لدى Right Home: "+m.property.title+"، "+m.property.city+"، السعر "+money(m.property.price)+". هل ترغب في تحديد موعد للمعاينة؟";
+      window.open("https://wa.me/"+m.customer.phone+"?text="+encodeURIComponent(text),"_blank","noopener,noreferrer");
+    }
+  };
+  if(loading)return <main className="loading"><Brand/><p>جارٍ تحميل مساحة العمل…</p></main>;
+  if(!workspace)return <main className="auth-shell" dir="rtl"><section className="auth-brand"><Brand/><div><p className="eyebrow">مساحة عمل Right Home</p><h1>من أول طلب<br/>إلى إتمام الصفقة.</h1><p>إدارة العقارات والعملاء والمطابقات من مكان واحد.</p></div><a href={PLATFORM_ADMIN_WHATSAPP_URL} target="_blank" rel="noreferrer">الدعم الفني · {PLATFORM_ADMIN_PHONE}</a></section><section className="auth-panel"><div className="auth-card"><Brand/><h2>{setup?"تأسيس حساب المالك":"تسجيل الدخول"}</h2><p className="muted-text">{setup?"تأسيس لمرة واحدة باستخدام مفتاح الإعداد الخاص بالشركة.":"نظام داخلي مخصص لموظفي Right Home."}</p>{error&&<div className="alert error" role="alert">{error}</div>}<form onSubmit={authSubmit} className="auth-form">{setup&&<FieldInput field={{key:"name",label:"اسم المالك",required:true}} value={auth.name} onChange={v=>setAuth(a=>({...a,name:v}))}/>}<FieldInput field={{key:"email",label:"البريد الإلكتروني",type:"email",required:true}} value={auth.email} onChange={v=>setAuth(a=>({...a,email:v}))}/><FieldInput field={{key:"password",label:"كلمة المرور",type:"password",required:true}} value={auth.password} onChange={v=>setAuth(a=>({...a,password:v}))}/>{setup&&<FieldInput field={{key:"setupKey",label:"مفتاح التأسيس الخاص",type:"password",required:true}} value={auth.setupKey} onChange={v=>setAuth(a=>({...a,setupKey:v}))}/>}<button disabled={busy} className="primary full" type="submit">{busy?"جارٍ المعالجة…":setup?"إنشاء حساب المالك":"دخول إلى النظام"}</button></form><button className="link-btn" onClick={()=>{setSetup(!setup);setError("");}}>{setup?"العودة لتسجيل الدخول":"تفعيل النظام لأول مرة"}</button><p className="small-note">التواصل مع المدير: <a href={PLATFORM_ADMIN_WHATSAPP_URL} target="_blank" rel="noreferrer">{PLATFORM_ADMIN_PHONE}</a></p></div></section></main>;
+  const active=propertyList.filter(p=>p.status==="AVAILABLE").length;
+  const completed=dealList.filter(d=>d.status==="COMPLETED");
+  const activeDeals=dealList.filter(d=>!["COMPLETED","CANCELLED"].includes(d.status));
+  const pageTitle=nav.find(n=>n.id===section)?.label;
+  return <div className="app-shell" dir="rtl"><aside className="sidebar"><Brand/><div className="nav-list">{nav.map(n=><button key={n.id} className={section===n.id?"nav active":"nav"} onClick={()=>navigate(n.id)}><span className="nav-icon">{n.icon}</span>{n.label}</button>)}</div><div className="sidebar-foot"><a href={PLATFORM_ADMIN_WHATSAPP_URL} target="_blank" rel="noreferrer">◉ الدعم الفني</a><button onClick={()=>void perform("logout",undefined,undefined,"تم تسجيل الخروج")}>خروج ↗</button></div></aside><main className="main"><header className="topbar"><div><div className="mobile-brand"><Brand/></div><span className="breadcrumb">Right Home / {pageTitle}</span><h1>{pageTitle}</h1></div><div className="profile"><span className="avatar">{workspace.tenant.user.name.slice(0,2)}</span><div><strong>{workspace.tenant.user.name}</strong><small>{display(workspace.tenant.role)}</small></div></div></header><nav className="mobile-nav">{nav.map(n=><button key={n.id} className={section===n.id?"active":""} onClick={()=>navigate(n.id)}>{n.icon} {n.label}</button>)}</nav>
+  <div className="content">{error&&!editor&&<div className="alert error" role="alert">{error}<button onClick={()=>setError("")}>×</button></div>}{notice&&<div className="alert success" role="status">{notice}<button onClick={()=>setNotice("")}>×</button></div>}
+  {section==="dashboard"&&<><section className="welcome"><div><p>مساحة الشركة</p><h2>أهلاً، {workspace.tenant.user.name}</h2><p>تابع المخزون والطلبات والصفقات من لوحة عملك اليومية.</p></div><button className="primary light" onClick={()=>{navigate("properties");open("property");}}>+ إضافة عقار</button></section><div className="stats">{[{title:"عقارات متاحة",value:active,icon:"▦",target:"properties"},{title:"عملاء مسجلون",value:customerList.length,icon:"◎",target:"customers"},{title:"مطابقات جاهزة",value:matches.length,icon:"◇",target:"matches"},{title:"صفقات قيد العمل",value:activeDeals.length,icon:"↔",target:"deals"}].map(s=><button key={s.title} className="stat" onClick={()=>navigate(s.target as Section)}><span className="stat-icon">{s.icon}</span><span>{s.title}</span><strong>{s.value.toLocaleString("ar-EG")}</strong></button>)}</div><div className="dash-grid"><section className="panel"><div className="panel-head"><h2>حالة المخزون</h2><span>{propertyList.length} عقار</span></div>{statuses.map(s=>{const count=propertyList.filter(p=>p.status===s).length;return <div className="bar-row" key={s}><span>{display(s)}</span><div className="bar-track"><div style={{width:propertyList.length?count/propertyList.length*100+"%":"0%"}}/></div><strong>{count}</strong></div>})}</section><section className="panel"><div className="panel-head"><h2>الصفقات المكتملة</h2><span>{completed.length} صفقة</span></div><div className="revenue"><small>إجمالي قيمة البيع المكتمل</small><strong>{money(completed.filter(d=>d.type==="SALE").reduce((v,d)=>v+Number(d.amount),0))}</strong></div><div className="revenue"><small>إجمالي قيمة الإيجار المكتمل</small><strong>{money(completed.filter(d=>d.type==="RENT").reduce((v,d)=>v+Number(d.amount),0))}</strong></div></section></div><section className="panel"><div className="panel-head"><h2>أحدث المطابقات</h2><button className="link-btn" onClick={()=>navigate("matches")}>عرض الكل</button></div>{matches.length?matches.slice(0,4).map(m=><div className="mini-row" key={m.customer.id+m.property.id}><div><strong>{m.customer.name}</strong><small>{m.property.title} · {m.property.city}</small></div><Badge value="AVAILABLE"/><span>{money(m.property.price)}</span></div>):<Empty text="أضف عقارات وطلبات عملاء لتظهر المطابقات تلقائياً." action="+ إضافة عميل" onClick={()=>{navigate("customers");open("customer");}}/>}</section></>}
+  {section==="properties"&&<><div className="toolbar"><input aria-label="بحث العقارات" placeholder="ابحث بالكود أو العقار أو المدينة" value={query} onChange={e=>setQuery(e.target.value)}/><select aria-label="حالة العقار" value={statusFilter} onChange={e=>setStatusFilter(e.target.value)}><option value="">جميع الحالات</option>{options(statuses).map(o=><option key={o.value} value={o.value}>{o.label}</option>)}</select><button className="primary" onClick={()=>open("property")}>+ عقار جديد</button></div><div className="record-grid">{propertyList.filter(p=>filtered(p.reference,p.title,p.city,p.district)&&(!statusFilter||statusFilter===p.status)).map(p=><article className="record" key={p.id}><div className="record-top"><span className="tag">{p.reference}</span><Badge value={p.status}/></div><h2>{p.title}</h2><p className="muted-text">{p.city}{p.district?" · "+p.district:""}</p><strong className="record-price">{money(p.price)}</strong><div className="details"><span>{display(p.type)} · {display(p.transactionType)}</span><span>{p.areaSqm?p.areaSqm+" م²":""} {p.bedrooms!=null?" · "+p.bedrooms+" غرف":""}</span></div>{p.description&&<p className="notes">{p.description}</p>}<div className="actions"><button onClick={()=>open("property",p,p.id)}>تعديل</button>{p.status==="AVAILABLE"&&<button onClick={()=>open("deal",{propertyId:p.id,amount:p.price})}>إضافة صفقة</button>}{canAdmin&&<button className="danger" disabled={busy} onClick={()=>void remove("property",p.id)}>حذف</button>}</div></article>)}</div>{!propertyList.filter(p=>filtered(p.reference,p.title,p.city,p.district)&&(!statusFilter||statusFilter===p.status)).length&&<Empty text="لا توجد عقارات مطابقة للبحث" action="+ إضافة عقار" onClick={()=>open("property")}/>}</>}
+  {section==="customers"&&<><div className="toolbar"><input aria-label="بحث العملاء" placeholder="ابحث بالاسم أو الهاتف أو المدينة" value={query} onChange={e=>setQuery(e.target.value)}/><button className="primary" onClick={()=>open("customer")}>+ عميل جديد</button></div><div className="record-grid">{customerList.filter(c=>filtered(c.name,c.phone,c.preferredCity)).map(c=><article className="record" key={c.id}><div className="record-top"><span className="avatar">{c.name.slice(0,2)}</span><span className="tag">{c.whatsappConsent?"واتساب مسموح":"بدون موافقة واتساب"}</span></div><h2>{c.name}</h2><a className="phone" href={"tel:+"+c.phone} dir="ltr">+{c.phone}</a><p className="muted-text">{display(c.transactionType)} · {display(c.preferredType)} · {c.preferredCity||"أي مدينة"}</p><div className="details">الميزانية: {money(c.budgetMin)} – {money(c.budgetMax)}</div>{c.notes&&<p className="notes">{c.notes}</p>}<div className="actions"><button onClick={()=>open("customer",c,c.id)}>تعديل</button><button onClick={()=>{navigate("matches");setCustomerFilter(c.id);}}>المطابقات</button>{canAdmin&&<button className="danger" disabled={busy} onClick={()=>void remove("customer",c.id)}>حذف</button>}</div></article>)}</div>{!customerList.filter(c=>filtered(c.name,c.phone,c.preferredCity)).length&&<Empty text="لا يوجد عملاء مطابقون للبحث" action="+ إضافة عميل" onClick={()=>open("customer")}/>}</>}
+  {section==="matches"&&<><div className="toolbar"><select aria-label="العميل" value={customerFilter} onChange={e=>setCustomerFilter(e.target.value)}><option value="">جميع العملاء</option>{customerList.map(c=><option key={c.id} value={c.id}>{c.name}</option>)}</select><input aria-label="بحث المطابقات" placeholder="ابحث في المطابقات" value={query} onChange={e=>setQuery(e.target.value)}/><select aria-label="رقم إرسال Meta" value={sender} onChange={e=>setSender(e.target.value)}><option value="">اختيار رقم إرسال Meta</option>{workspace.accounts.filter(a=>a.isActive&&a.mode==="CLOUD").map(a=><option key={a.id} value={a.id}>{a.label} · {a.phoneNumber}</option>)}</select></div><p className="muted-text">المطابقة تعتمد على المدينة ونوع العقار والميزانية وعدد الغرف وحالة التوفر. الإرسال اليدوي يفتح واتساب لاختيار الحساب على الهاتف.</p><div className="record-grid">{matches.filter(m=>(!customerFilter||m.customer.id===customerFilter)&&filtered(m.customer.name,m.property.title,m.property.city)).map(m=><article className="record match" key={m.customer.id+m.property.id}><div className="record-top"><span className="tag">طلب {display(m.customer.transactionType)}</span><span className="match-score">{m.result.score}%</span></div><h2>{m.customer.name}</h2><div className="match-link">↳ {m.property.title}</div><p className="muted-text">{m.property.city} · {display(m.property.type)}</p><strong className="record-price">{money(m.property.price)}</strong><div className="actions wrap"><button onClick={()=>open("deal",{customerId:m.customer.id,propertyId:m.property.id,amount:m.property.price})}>+ فتح صفقة</button><button disabled={!m.customer.whatsappConsent} title={!m.customer.whatsappConsent?"لا توجد موافقة":""} className="whatsapp-button" onClick={()=>whatsapp(m,false)}>واتساب يدوي</button><button disabled={!m.customer.whatsappConsent||!sender||busy} onClick={()=>whatsapp(m,true)}>إرسال Meta</button></div></article>)}</div>{!matches.filter(m=>(!customerFilter||m.customer.id===customerFilter)&&filtered(m.customer.name,m.property.title,m.property.city)).length&&<Empty text="لا توجد مطابقة متاحة لهذه المعايير. راجع طلب العميل أو المخزون."/>}</>}
+  {section==="deals"&&<><div className="toolbar"><input aria-label="بحث الصفقات" placeholder="ابحث باسم العميل أو العقار" value={query} onChange={e=>setQuery(e.target.value)}/><select aria-label="حالة الصفقة" value={statusFilter} onChange={e=>setStatusFilter(e.target.value)}><option value="">جميع الحالات</option>{options(deals).map(o=><option key={o.value} value={o.value}>{o.label}</option>)}</select><button className="primary" onClick={()=>open("deal")}>+ صفقة جديدة</button></div><div className="record-grid">{dealList.filter(d=>filtered(customerList.find(c=>c.id===d.customerId)?.name,propertyList.find(p=>p.id===d.propertyId)?.title)&&(!statusFilter||d.status===statusFilter)).map(d=><article className="record" key={d.id}><div className="record-top"><span className="tag">{display(d.type)}</span><Badge value={d.status}/></div><h2>{customerList.find(c=>c.id===d.customerId)?.name||"عميل"}</h2><p className="muted-text">{propertyList.find(p=>p.id===d.propertyId)?.title}</p><strong className="record-price">{money(d.amount)}</strong>{d.notes&&<p className="notes">{d.notes}</p>}<div className="actions"><button onClick={()=>open("deal",d,d.id)}>تعديل الصفقة</button></div></article>)}</div>{!dealList.length&&<Empty text="لا توجد صفقات حتى الآن. أضف العميل والعقار لبدء صفقة." action="+ صفقة جديدة" onClick={()=>open("deal")}/>}</>}
+  {section==="whatsapp"&&<><div className="toolbar"><div><h2>أرقام واتساب المسجلة</h2><p className="muted-text">سجّل أرقام الفريق؛ يمكن ربط حسابات Meta مستقلة للإرسال المباشر.</p></div>{canAdmin&&<button className="primary" onClick={()=>open("account")}>+ إضافة رقم</button>}</div><div className="record-grid">{workspace.accounts.map(a=><article className="record" key={a.id}><div className="record-top"><span className="tag">{display(a.mode)}</span><Badge value={a.isActive?"ACTIVE":"INACTIVE"}/></div><h2>{a.label}</h2><p className="phone" dir="ltr">+{a.phoneNumber}</p>{canAdmin&&<div className="actions"><button disabled={busy} onClick={()=>void perform("account.toggle",undefined,a.id,a.isActive?"تم تعطيل الرقم":"تم تفعيل الرقم")}>{a.isActive?"تعطيل":"تفعيل"}</button><button disabled={busy} className="danger" onClick={()=>void remove("account",a.id)}>حذف</button></div>}</article>)}</div>{!workspace.accounts.length&&<Empty text="لا توجد أرقام مسجلة" action={canAdmin?"+ إضافة رقم":undefined} onClick={()=>open("account")}/>}<section className="panel"><div className="panel-head"><h2>آخر طلبات إرسال Meta</h2></div>{workspace.messages.length?workspace.messages.map(m=><div className="mini-row" key={m.id}><div><strong dir="ltr">+{m.recipientPhone}</strong><small>{m.whatsappAccount.label} · {new Date(m.createdAt).toLocaleString("ar-EG")}</small></div><Badge value={m.status}/></div>):<Empty text="لا يوجد سجل إرسال مباشر حتى الآن."/>}</section></>}
+  {section==="settings"&&<><section className="panel"><div className="panel-head"><h2>الحساب الشخصي</h2></div><div className="mini-row"><div><strong>{workspace.tenant.user.name}</strong><small>{workspace.tenant.user.email}</small></div><button onClick={()=>open("password")}>تغيير كلمة المرور</button></div><div className="mini-row"><strong>الدعم الفني</strong><a href={PLATFORM_ADMIN_WHATSAPP_URL} target="_blank" rel="noreferrer">{PLATFORM_ADMIN_PHONE}</a></div><button className="danger" disabled={busy} onClick={()=>void perform("logout")}>تسجيل الخروج</button></section>{canAdmin&&<section className="panel"><div className="panel-head"><h2>فريق Right Home</h2><button className="primary" onClick={()=>open("team")}>+ موظف</button></div>{workspace.team.map(m=><div className="mini-row" key={m.id}><div><strong>{m.user.name}</strong><small>{m.user.email} · {display(m.role)}</small></div><Badge value={m.isActive?"ACTIVE":"INACTIVE"}/>{m.role!=="OWNER"&&<button disabled={busy} onClick={()=>void perform("team.toggle",undefined,m.id)}>{m.isActive?"تعطيل":"تفعيل"}</button>}</div>)}</section>}</>}
+  </div></main>{editor&&<div className="modal-backdrop" onClick={()=>{if(!busy)setEditor(null);}}><section className="modal" role="dialog" aria-modal="true" aria-label={editorNames[editor.kind]} onClick={e=>e.stopPropagation()}><header><h2>{editor.kind==="password"?"تغيير كلمة المرور":(editor.id?"تعديل ":"إضافة ")+editorNames[editor.kind]}</h2><button aria-label="إغلاق" disabled={busy} onClick={()=>setEditor(null)}>×</button></header>{error&&<div className="alert error" role="alert">{error}</div>}{editor.kind==="account"&&<p className="muted-text">{editor.values.mode==="CLOUD"?"يتطلب قالباً معتمداً بثلاث قيم (العميل، العقار، السعر)، ومفتاح تشفير في Vercel.":"الرقم اليدوي يُحفظ كمرجع للفريق، ولا يمكن فرض حساب الإرسال من رابط واتساب."}</p>}<form onSubmit={save}><div className="form-grid">{fields().map(f=><FieldInput key={f.key} field={f} value={editor.values[f.key]} onChange={v=>change(f.key,v)}/>)}</div><footer><button type="button" disabled={busy} onClick={()=>setEditor(null)}>إلغاء</button><button className="primary" type="submit" disabled={busy}>{busy?"جارٍ الحفظ…":"حفظ"}</button></footer></form></section></div>}</div>;
 }

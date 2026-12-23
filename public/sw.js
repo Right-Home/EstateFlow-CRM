@@ -1,4 +1,4 @@
-const CACHE_NAME = "estateflow-static-v1";
+const CACHE_NAME = "right-home-static-v2";
 const OFFLINE_URL = "/offline";
 
 self.addEventListener("install", (event) => {
