@@ -35,6 +35,7 @@ jobs:
       - run: npx prisma validate
       - run: npx prisma generate
       - run: npm run db:deploy
+      - run: npm run lint
       - run: npm run typecheck
       - run: npm test -- --runInBand
       - run: npm run build
