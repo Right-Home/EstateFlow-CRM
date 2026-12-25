@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import sharp from "sharp";
 
 test("mobile login, health, and PWA", async ({ page, request }) => {
   await page.setViewportSize({width:390,height:844});
@@ -16,7 +17,8 @@ test("mobile login, health, and PWA", async ({ page, request }) => {
   expect((await request.get("/api/crm")).status()).toBe(401);
 });
 
-test("private Right Home workflow with persistent data", async ({ request })=>{
+test("private Right Home workflow with persistent data", async ({ request, page, browser })=>{
+  test.setTimeout(120_000);
   const post=(action:string,data?:unknown,id?:string)=>request.post("/api/crm",{data:{action,data,id}});
   let res=await post("signup",{name:"QA Owner",email:"qa@right-home.test",password:"TestPassword2026!",setupKey:"wrong-key-123456789012345678901234567890"});
   expect(res.status()).toBe(403);
@@ -29,10 +31,83 @@ test("private Right Home workflow with persistent data", async ({ request })=>{
   let data=await (await request.get("/api/crm")).json();
   expect(data.properties).toHaveLength(1);expect(data.customers).toHaveLength(1);
   const propertyId=data.properties[0].id,customerId=data.customers[0].id;
+  // Actual browser upload: authenticated owner on an Android-sized viewport.
+  await page.setViewportSize({width:390,height:844});
+  await page.goto("/");
+  await page.getByLabel("البريد الإلكتروني").fill("qa@right-home.test");
+  await page.getByLabel("كلمة المرور",{exact:false}).fill("TestPassword2026!");
+  await page.getByRole("button",{name:"دخول إلى النظام"}).click();
+  await expect(page.getByRole("heading",{name:"نظرة عامة"})).toBeVisible();
+  await page.locator(".mobile-nav").getByRole("button",{name:"العقارات",exact:true}).click();
+  await page.getByRole("button",{name:"تعديل",exact:true}).click();
+  const jpeg=await sharp({create:{width:160,height:100,channels:3,background:"#197762"}}).jpeg().toBuffer();
+  const second=await sharp({create:{width:180,height:120,channels:3,background:"#d9b47e"}}).png().toBuffer();
+  await page.getByLabel("رفع صور العقار").setInputFiles([{name:"one.jpg",mimeType:"image/jpeg",buffer:jpeg},{name:"two.png",mimeType:"image/png",buffer:second}]);
+  await expect(page.getByAltText("صورة 2",{exact:true})).toBeVisible();
+  await page.getByRole("button",{name:"جعلها غلافاً"}).click();
+  await page.getByRole("button",{name:"حفظ",exact:true}).click();
+  await expect(page.getByRole("button",{name:"مشاركة الصور"})).toBeVisible();
+  await expect(page.locator(".property-cover img")).toBeVisible();
+  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth)).toBeTruthy();
+  data=await (await request.get("/api/crm")).json();
+  const property=data.properties[0], photoId=property.photos[0].id, photoId2=property.photos[1].id;
+  expect(property.photos).toHaveLength(2);expect(property.photos[0].width).toBe(180);
+  expect(property.photos[0].bytes).toBeUndefined();
+  const privateImage=await request.get("/api/photos/"+photoId);
+  expect(privateImage.status()).toBe(200);expect(privateImage.headers()["content-type"]).toBe("image/jpeg");
+  expect((await post("property.edit",{...property,district:"",description:"",price:1000000,photos:[{id:"foreign-id"}]},propertyId)).status()).toBe(400);
+  expect((await post("property.edit",{...property,district:"",description:"",price:1000000,photos:[{jpeg:"bad"}]},propertyId)).status()).toBe(400);
+  expect((await post("share.create",{customerId,confirmed:true},propertyId)).status()).toBe(400);
+  const customer=data.customers[0];
+  expect((await post("customer.edit",{...customer,email:"",notes:"",budgetMin:null,budgetMax:1100000,whatsappConsent:true},customerId)).ok()).toBeTruthy();
+  // Real UI creates the exact recipient link; do not open an actual WhatsApp chat.
+  await page.reload();
+  await page.locator(".mobile-nav").getByRole("button",{name:"العقارات",exact:true}).click();
+  await page.getByRole("button",{name:"مشاركة الصور"}).click();
+  await page.getByLabel("العميل المستلم").selectOption(customerId);
+  await page.getByRole("button",{name:"تجهيز رابط العرض للواتساب"}).click();
+  const wa=page.getByRole("link",{name:"فتح واتساب وإرسال الرابط"});
+  await expect(wa).toBeVisible();
+  const link=new URL((await wa.getAttribute("href"))!);
+  expect(link.pathname).toBe("/201012345678");
+  const shareUrl=link.searchParams.get("text")!.match(/http[^\s]+$/)![0];
+  const token=shareUrl.split("/").pop()!;
+  const visitor=await browser.newContext({viewport:{width:390,height:844}});
+  const visitorPage=await visitor.newPage();
+  await visitorPage.goto(shareUrl);
+  await expect(visitorPage.getByRole("heading",{name:"Test apartment"})).toBeVisible();
+  await expect(visitorPage.getByAltText("صورة العقار 1")).toBeVisible();
+  expect(await visitorPage.locator("body").innerText()).not.toContain("QA Customer");
+  expect((await visitor.request.get(new URL("/api/photos/"+photoId,shareUrl).href)).status()).toBe(401);
+  expect((await visitor.request.get(new URL("/api/share/"+token+"/"+photoId,shareUrl).href)).status()).toBe(200);
+  expect((await visitor.request.get(new URL("/api/share/"+token+"/wrong-id",shareUrl).href)).status()).toBe(404);
+  // Native device share is mocked — verifies exact image files without contacting recipients.
+  await page.evaluate(()=>{Object.defineProperty(navigator,"canShare",{configurable:true,value:()=>true});Object.defineProperty(navigator,"share",{configurable:true,value:async(data:ShareData)=>{document.body.dataset.sharedFiles=String(data.files?.length);}});});
+  await page.getByText("إرسال الصور كمرفقات فعلية من الهاتف").click();
+  await page.getByRole("button",{name:"تجهيز مرفقات الصور"}).click();
+  await page.getByRole("button",{name:"مشاركة 2 صور من الهاتف"}).click();
+  await expect(page.locator("body")).toHaveAttribute("data-shared-files","2");
+  page.once("dialog",d=>d.accept());
+  await page.getByRole("button",{name:"إلغاء روابط العرض السابقة"}).click();
+  await expect(wa).toHaveCount(0);
+  expect((await visitor.request.get(new URL("/api/share/"+token+"/"+photoId,shareUrl).href)).status()).toBe(404);
+  await visitorPage.reload();await expect(visitorPage.getByRole("heading",{name:"انتهت صلاحية العرض"})).toBeVisible();
+  // Old property update clients omit photos and retain them; edits revoke old share links.
+  const issued=await (await post("share.create",{customerId,confirmed:true},propertyId)).json();
+  expect(issued.token).toBeTruthy();
+  expect((await post("property.edit",{...property,district:"",description:"",photos:undefined,price:1000000},propertyId)).ok()).toBeTruthy();
+  expect((await visitor.request.get(new URL("/api/share/"+issued.token+"/"+photoId,shareUrl).href)).status()).toBe(404);
+  data=await (await request.get("/api/crm")).json();expect(data.properties[0].photos).toHaveLength(2);
+  expect((await post("property.edit",{...property,district:"",description:"",price:1000000,photos:[{id:photoId2}]},propertyId)).ok()).toBeTruthy();
+  expect((await request.get("/api/photos/"+photoId)).status()).toBe(404);
+  data=await (await request.get("/api/crm")).json();expect(data.properties[0].photos).toHaveLength(1);
+  const reserveShare=await (await post("share.create",{customerId,confirmed:true},propertyId)).json();
+  await visitor.close();
   res=await post("deal.create",{propertyId,customerId,amount:1000000,status:"RESERVED"});
   expect(res.ok()).toBeTruthy();
   data=await (await request.get("/api/crm")).json();
   expect(data.properties[0].status).toBe("RESERVED");
+  expect((await request.get("/api/share/"+reserveShare.token+"/"+photoId2)).status()).toBe(404);
   expect((await post("deal.create",{propertyId,customerId,amount:1000000,status:"RESERVED"})).status()).toBe(409);
   expect((await post("deal.edit",{propertyId,customerId,amount:1000000,status:"CANCELLED"},data.deals[0].id)).ok()).toBeTruthy();
   data=await (await request.get("/api/crm")).json();
