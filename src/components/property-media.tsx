@@ -9,6 +9,7 @@ export type GalleryProperty = {id:string;title:string;reference:string;city:stri
 type ShareCustomer = {id:string;name:string;phone:string;whatsappConsent:boolean};
 
 const paths:Record<string,React.ReactNode>={
+  leads:<><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 6 9 7 9-7"/></>,
   dashboard:<><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></>,
   properties:<><path d="M3 21h18M5 21V7l7-4 7 4v14M9 10h1m4 0h1m-6 4h1m4 0h1M10 21v-4h4v4"/></>,
   customers:<><circle cx="9" cy="8" r="3"/><path d="M3 20v-2a5 5 0 0 1 5-5h2a5 5 0 0 1 5 5v2m1-16a3 3 0 0 1 0 6m1 3a5 5 0 0 1 4 5v2"/></>,

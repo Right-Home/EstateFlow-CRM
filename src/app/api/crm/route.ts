@@ -37,15 +37,17 @@ export async function GET() {
   try {
     const tenant = await currentTenant();
     const where = { organizationId: tenant.organizationId };
-    const [properties,customers,deals,accounts,messages,team] = await Promise.all([
+    const [properties,customers,deals,accounts,messages,team,websiteLeads,links] = await Promise.all([
       prisma.property.findMany({where,orderBy:{createdAt:"desc"},include:{photos:{select:photoSelect,orderBy:{position:"asc"}}}}),
       prisma.customer.findMany({where,orderBy:{createdAt:"desc"}}),
       prisma.transaction.findMany({where,orderBy:{createdAt:"desc"}}),
       prisma.whatsAppAccount.findMany({where,select:accountSelect,orderBy:{createdAt:"desc"}}),
       prisma.messageLog.findMany({where:{whatsappAccount:{organizationId:tenant.organizationId}},select:{id:true,recipientPhone:true,status:true,createdAt:true,whatsappAccount:{select:{label:true}}},orderBy:{createdAt:"desc"},take:50}),
       ["OWNER","ADMIN"].includes(tenant.role)?prisma.membership.findMany({where,select:{id:true,role:true,isActive:true,user:{select:{name:true,email:true}}}}):Promise.resolve([]),
+      prisma.websiteLead.findMany({where,orderBy:[{createdAt:"desc"}],take:500}),
+      prisma.customerPropertyLink.findMany({where,orderBy:{updatedAt:"desc"}}),
     ]);
-    return response({ tenant,properties,customers,deals,accounts,messages,team });
+    return response({ tenant,properties,customers,deals,accounts,messages,team,websiteLeads,links });
   } catch(e) { return failure(e); }
 }
 const requestSchema = z.object({ action:z.string(), id:z.string().max(100).optional(), data:z.unknown().optional() });
@@ -118,12 +120,14 @@ export async function POST(req: NextRequest) {
       case "property.create":
       case "property.edit": {
         const input=propertySchema.parse(data);
+        const canPublish=["OWNER","ADMIN"].includes(tenant.role);
+        if(!canPublish&&(input.published===true||input.publicDescription!==undefined))throw new ApiError(403,"نشر العقار خاص بالإدارة");
         const photos=await preparePhotos((data as {photos?:unknown}).photos);
         await prisma.$transaction(async tx=>{
           if(action.endsWith(".create")) {
             if (!["AVAILABLE","INACTIVE"].includes(input.status)) throw new ApiError(400,"أضف صفقة لتغيير حالة الحجز أو البيع");
             if(photos?.some(photo=>"id" in photo))throw new ApiError(400,"لا يمكن إرفاق صور من سجل آخر");
-            await tx.property.create({data:{...input,organizationId,ownerId:tenant.userId,currency:"EGP",
+            await tx.property.create({data:{...input,published:canPublish&&input.published===true,organizationId,ownerId:tenant.userId,currency:"EGP",
               photos:{create:photos?.flatMap((photo,position)=>"id" in photo?[]:[{...photo,position}])??[]}}});
           } else {
             const old=await tx.property.findFirst({where:scope});
@@ -143,13 +147,46 @@ export async function POST(req: NextRequest) {
             }
             // Any edit invalidates previously authorized external galleries.
             await tx.propertyShare.deleteMany({where:{propertyId:old.id}});
-            await tx.property.update({where:{id:old.id,organizationId},data:input});
+            await tx.property.update({where:{id:old.id,organizationId},data:{...input,...(!canPublish?{published:false}:{})}});
           }
         },serial);
         break;
       }
       case "property.delete": {
         admin(); const result=await prisma.property.deleteMany({where:scope}); if (!result.count) throw new ApiError(404,"العقار غير موجود"); break;
+      }
+      case "lead.approve":
+      case "lead.dismiss": {
+        if(!["OWNER","ADMIN","MANAGER"].includes(tenant.role))throw new ApiError(403,"مراجعة طلبات الموقع متاحة للإدارة والمشرفين فقط");
+        await prisma.$transaction(async tx=>{
+          const lead=await tx.websiteLead.findFirst({where:scope});
+          if(!lead||lead.status!=="NEW")throw new ApiError(409,"الطلب غير موجود أو تمت مراجعته بالفعل");
+          if(action==="lead.dismiss"){await tx.websiteLead.update({where:{id:lead.id},data:{status:"DISMISSED"}});return;}
+          if(lead.kind==="SELLER"){await tx.websiteLead.update({where:{id:lead.id},data:{status:"REVIEWED"}});return;}
+          const matching=await tx.customer.findMany({where:{organizationId,phone:lead.phone},take:2,select:{id:true}});
+          if(matching.length>1)throw new ApiError(409,"يوجد أكثر من عميل بهذا الهاتف. راجع السجلات المكررة أولاً.");
+          const customer=matching[0]??await tx.customer.create({data:{organizationId,ownerId:tenant.userId,name:lead.name,phone:lead.phone,email:lead.email,
+            preferredCity:lead.city,preferredDistrict:lead.district,preferredType:lead.preferredType,transactionType:lead.transactionType,budgetMax:lead.budgetMax,bedroomsMin:lead.bedroomsMin,areaMin:lead.areaMin,notes:lead.message,whatsappConsent:lead.whatsappConsent},select:{id:true}});
+          if(lead.propertyId)await tx.customerPropertyLink.upsert({where:{organizationId_customerId_propertyId:{organizationId,customerId:customer.id,propertyId:lead.propertyId}},create:{organizationId,customerId:customer.id,propertyId:lead.propertyId,source:"WEBSITE",stage:"INTERESTED"},update:{}});
+          await tx.websiteLead.update({where:{id:lead.id},data:{status:"APPROVED",customerId:customer.id}});
+        },serial);break;
+      }
+      case "link.create": {
+        const input=z.object({customerId:z.string().max(100),propertyId:z.string().max(100)}).parse(data);
+        await prisma.$transaction(async tx=>{
+          const [customer,property]=await Promise.all([tx.customer.findFirst({where:{organizationId,id:input.customerId},select:{id:true}}),tx.property.findFirst({where:{organizationId,id:input.propertyId,status:"AVAILABLE"},select:{id:true}})]);
+          if(!customer||!property)throw new ApiError(404,"العميل أو العقار غير متاح");
+          await tx.customerPropertyLink.upsert({where:{organizationId_customerId_propertyId:{organizationId,...input}},create:{organizationId,...input},update:{}});
+        },serial);break;
+      }
+      case "link.edit": {
+        const input=z.object({stage:z.enum(["INTERESTED","VIEWING","NEGOTIATION","DECLINED"])}).parse(data);
+        const result=await prisma.customerPropertyLink.updateMany({where:scope,data:input});
+        if(!result.count)throw new ApiError(404,"الربط غير موجود");break;
+      }
+      case "link.delete": {
+        const result=await prisma.customerPropertyLink.deleteMany({where:scope});
+        if(!result.count)throw new ApiError(404,"الربط غير موجود");break;
       }
       case "share.create": {
         const input=z.object({customerId:z.string().min(1).max(100),confirmed:z.literal(true)}).parse(data);
@@ -241,7 +278,7 @@ export async function POST(req: NextRequest) {
         ]);
         if(!customer || !property || !account) throw new ApiError(404,"العميل أو العقار أو رقم الإرسال غير متاح");
         if(!customer.whatsappConsent) throw new ApiError(400,"يجب تسجيل موافقة العميل على رسائل واتساب");
-        const result=matchPropertyToCustomer({...customer,budgetMin:customer.budgetMin===null?null:Number(customer.budgetMin),budgetMax:customer.budgetMax===null?null:Number(customer.budgetMax)},{...property,price:Number(property.price)});
+        const result=matchPropertyToCustomer({...customer,budgetMin:customer.budgetMin===null?null:Number(customer.budgetMin),budgetMax:customer.budgetMax===null?null:Number(customer.budgetMax),areaMin:customer.areaMin===null?null:Number(customer.areaMin)},{...property,price:Number(property.price),areaSqm:property.areaSqm===null?null:Number(property.areaSqm)});
         if(!result.matched) throw new ApiError(409,"لم يعد العقار مطابقاً للطلب أو متاحاً");
         await throttle("send:"+organizationId,50);
         const version=process.env.WHATSAPP_GRAPH_API_VERSION;

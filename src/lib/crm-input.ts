@@ -20,12 +20,15 @@ export const propertySchema = z.object({
   price: money, city: text(100), district: opt(100), description: opt(5000),
   bedrooms: count, bathrooms: count, areaSqm: z.number().positive().max(99999999).nullable().default(null),
   status: z.enum(["AVAILABLE","RESERVED","SOLD","RENTED","INACTIVE"]).default("AVAILABLE"),
+  published: z.boolean().optional(),
+  publicDescription: z.string().trim().max(4000).nullable().optional().transform(v=>v===undefined?undefined:v||null),
 });
 export const customerSchema = z.object({
   name: text(120), phone, email: z.union([z.literal(""), z.string().email().max(254)]).default("").transform(v=>v || null),
   notes: opt(5000), budgetMin: optionalMoney, budgetMax: optionalMoney, preferredCity: opt(100),
   preferredType: z.enum(propertyTypes).nullable().default(null), transactionType: z.enum(dealTypes).nullable().default(null),
-  bedroomsMin: count, whatsappConsent: z.boolean().default(false),
+  bedroomsMin: count, bathroomsMin: count, areaMin: z.number().positive().max(99999999).nullable().default(null),
+  preferredDistrict: z.string().trim().max(100).nullable().optional().transform(v=>v||null), whatsappConsent: z.boolean().default(false),
 }).refine(v=>v.budgetMin === null || v.budgetMax === null || v.budgetMin <= v.budgetMax, { message:"الحد الأدنى للميزانية أكبر من الحد الأقصى" });
 export const dealSchema = z.object({ customerId: text(80), propertyId: text(80), status: z.enum(dealStatuses), amount: money, notes: opt(5000) });
 export const whatsappSchema = z.object({
@@ -33,3 +36,14 @@ export const whatsappSchema = z.object({
   phoneNumberId: z.string().trim().max(40).default(""), businessAccountId: z.string().trim().max(40).default(""),
   accessToken: z.string().trim().max(4096).default(""), templateName: z.string().trim().max(200).default(""), templateLanguage: z.string().trim().max(15).default("ar"),
 }).refine(v=>v.mode==="MANUAL" || (/^\d+$/.test(v.phoneNumberId) && /^\d+$/.test(v.businessAccountId) && /^[a-z0-9_]+$/.test(v.templateName) && /^[a-z]{2,3}(_[A-Z]{2})?$/.test(v.templateLanguage) && v.accessToken.length>0), {message:"أكمل بيانات حساب Meta والقالب المعتمد"});
+
+export const websiteLeadSchema = z.object({
+  kind:z.enum(["BUYER","SELLER"]),
+  propertyId:z.string().min(1).max(100).nullable().optional().default(null),
+  name:text(120),phone,email:z.union([z.literal(""),z.string().email().max(254)]).default("").transform(v=>v||null),
+  city:opt(100),district:opt(100),transactionType:z.enum(dealTypes).nullable().default(null),
+  preferredType:z.enum(propertyTypes).nullable().default(null),budgetMax:optionalMoney,
+  bedroomsMin:count,areaMin:z.number().positive().max(99999999).nullable().default(null),
+  message:opt(2000),whatsappConsent:z.boolean().default(false),privacyConsent:z.literal(true),
+  website:z.string().max(100).default(""),
+}).refine(v=>!v.website,{message:"طلب غير صالح"}).refine(v=>v.kind==="BUYER"||!v.propertyId,{message:"طلب إعلان لا يرتبط بعقار منشور"});
