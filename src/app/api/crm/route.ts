@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
-import { timingSafeEqual } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { prisma } from "@/lib/prisma";
 import { currentTenant, openSession, closeSession, ApiError, throttle } from "@/lib/crm-auth";
@@ -8,6 +8,8 @@ import { hashPassword, verifyPassword, tokenHash, inventoryState, canChangeDeal,
 import { signupSchema, loginSchema, propertySchema, customerSchema, dealSchema, whatsappSchema } from "@/lib/crm-input";
 import { encryptWhatsAppToken, decryptWhatsAppToken } from "@/lib/whatsapp/token-crypto";
 import { matchPropertyToCustomer } from "@/lib/matching";
+import { preparePhotos, photoSelect } from "@/lib/property-photos";
+import { SHARE_TTL_MS } from "@/lib/photo-policy";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -36,7 +38,7 @@ export async function GET() {
     const tenant = await currentTenant();
     const where = { organizationId: tenant.organizationId };
     const [properties,customers,deals,accounts,messages,team] = await Promise.all([
-      prisma.property.findMany({where,orderBy:{createdAt:"desc"}}),
+      prisma.property.findMany({where,orderBy:{createdAt:"desc"},include:{photos:{select:photoSelect,orderBy:{position:"asc"}}}}),
       prisma.customer.findMany({where,orderBy:{createdAt:"desc"}}),
       prisma.transaction.findMany({where,orderBy:{createdAt:"desc"}}),
       prisma.whatsAppAccount.findMany({where,select:accountSelect,orderBy:{createdAt:"desc"}}),
@@ -52,6 +54,7 @@ const requireId = (id?: string) => { if (!id) throw new ApiError(400,"السجل
 export async function POST(req: NextRequest) {
   try {
     assertSameOrigin(req);
+    if(Number(req.headers.get("content-length")||0)>4_000_000)throw new ApiError(413,"حجم الطلب كبير جداً");
     const {action,id,data} = requestSchema.parse(await req.json());
     if (action === "signup" || action === "login") {
       const input = action === "signup" ? signupSchema.parse(data) : loginSchema.parse(data);
@@ -115,16 +118,31 @@ export async function POST(req: NextRequest) {
       case "property.create":
       case "property.edit": {
         const input=propertySchema.parse(data);
+        const photos=await preparePhotos((data as {photos?:unknown}).photos);
         await prisma.$transaction(async tx=>{
           if(action.endsWith(".create")) {
             if (!["AVAILABLE","INACTIVE"].includes(input.status)) throw new ApiError(400,"أضف صفقة لتغيير حالة الحجز أو البيع");
-            await tx.property.create({data:{...input,organizationId,ownerId:tenant.userId,currency:"EGP"}});
+            if(photos?.some(photo=>"id" in photo))throw new ApiError(400,"لا يمكن إرفاق صور من سجل آخر");
+            await tx.property.create({data:{...input,organizationId,ownerId:tenant.userId,currency:"EGP",
+              photos:{create:photos?.flatMap((photo,position)=>"id" in photo?[]:[{...photo,position}])??[]}}});
           } else {
             const old=await tx.property.findFirst({where:scope});
             if(!old) throw new ApiError(404,"العقار غير موجود");
             const hasDeal=await tx.transaction.count({where:{organizationId,propertyId:old.id,status:{not:"CANCELLED"}}});
             if(hasDeal && (old.status!==input.status || old.transactionType!==input.transactionType)) throw new ApiError(409,"لا يمكن تغيير نوع أو حالة عقار مرتبط بصفقة؛ عدّل الصفقة");
             if(!hasDeal && !["AVAILABLE","INACTIVE"].includes(input.status)) throw new ApiError(400,"أضف صفقة لتغيير حالة الحجز أو البيع");
+            if(photos) {
+              const existing=await tx.propertyPhoto.findMany({where:{propertyId:old.id},select:{id:true}});
+              const keep=photos.flatMap(photo=>"id" in photo?[photo.id]:[]);
+              if(keep.some(photoId=>!existing.some(p=>p.id===photoId)))throw new ApiError(400,"صورة لا تنتمي إلى العقار");
+              await tx.propertyPhoto.deleteMany({where:{propertyId:old.id,id:{notIn:keep}}});
+              for(const [position,photo] of photos.entries()) {
+                if("id" in photo)await tx.propertyPhoto.update({where:{id:photo.id},data:{position}});
+                else await tx.propertyPhoto.create({data:{...photo,propertyId:old.id,position}});
+              }
+            }
+            // Any edit invalidates previously authorized external galleries.
+            await tx.propertyShare.deleteMany({where:{propertyId:old.id}});
             await tx.property.update({where:{id:old.id,organizationId},data:input});
           }
         },serial);
@@ -133,11 +151,38 @@ export async function POST(req: NextRequest) {
       case "property.delete": {
         admin(); const result=await prisma.property.deleteMany({where:scope}); if (!result.count) throw new ApiError(404,"العقار غير موجود"); break;
       }
+      case "share.create": {
+        const input=z.object({customerId:z.string().min(1).max(100),confirmed:z.literal(true)}).parse(data);
+        await throttle("share:"+organizationId,80);
+        const token=randomBytes(32).toString("hex");
+        const expiresAt=new Date(Date.now()+SHARE_TTL_MS);
+        await prisma.$transaction(async tx=>{
+          const [property,customer]=await Promise.all([
+            tx.property.findFirst({where:{...scope,status:"AVAILABLE"},select:{id:true,_count:{select:{photos:true}}}}),
+            tx.customer.findFirst({where:{organizationId,id:input.customerId},select:{id:true,whatsappConsent:true}}),
+          ]);
+          if(!property || !property._count.photos)throw new ApiError(400,"يجب اختيار عقار متاح يحتوي على صور");
+          if(!customer?.whatsappConsent)throw new ApiError(400,"سجّل موافقة العميل على واتساب أولاً");
+          await tx.propertyShare.deleteMany({where:{property:{organizationId},OR:[{expiresAt:{lt:new Date()}},{propertyId:property.id,customerId:customer.id}]}});
+          await tx.propertyShare.create({data:{tokenHash:tokenHash(token),expiresAt,propertyId:property.id,customerId:customer.id}});
+        },serial);
+        return response({ok:true,token,expiresAt});
+      }
+      case "share.revoke": {
+        const property=await prisma.property.findFirst({where:scope,select:{id:true}});
+        if(!property)throw new ApiError(404,"العقار غير موجود");
+        await prisma.propertyShare.deleteMany({where:{propertyId:property.id}});
+        break;
+      }
       case "customer.create":
       case "customer.edit": {
         const input=customerSchema.parse(data);
         if(action.endsWith(".create")) await prisma.customer.create({data:{...input,organizationId,ownerId:tenant.userId}});
-        else { const result=await prisma.customer.updateMany({where:scope,data:input}); if(!result.count) throw new ApiError(404,"العميل غير موجود"); }
+        else await prisma.$transaction(async tx=>{
+          const result=await tx.customer.updateMany({where:scope,data:input});
+          if(!result.count)throw new ApiError(404,"العميل غير موجود");
+          await tx.propertyShare.deleteMany({where:{customerId:scope.id}});
+        },serial);
         break;
       }
       case "customer.delete": {
@@ -162,7 +207,10 @@ export async function POST(req: NextRequest) {
           if(old) await tx.transaction.update({where:{id:old.id,organizationId},data:values});
           else await tx.transaction.create({data:{...values,organizationId,agentId:tenant.userId}});
           const next=inventoryState(property.transactionType,input.status);
-          if(next) await tx.property.update({where:{id:property.id,organizationId},data:{status:next}});
+          if(next) {
+            await tx.property.update({where:{id:property.id,organizationId},data:{status:next}});
+            await tx.propertyShare.deleteMany({where:{propertyId:property.id}});
+          }
           else if(old?.status==="RESERVED" && input.status==="CANCELLED") await tx.property.update({where:{id:property.id,organizationId},data:{status:"AVAILABLE"}});
         },serial);
         break;

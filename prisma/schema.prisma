@@ -152,6 +152,8 @@ model Property {
   organization    Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   owner           User?           @relation("PropertyOwner", fields: [ownerId], references: [id], onDelete: SetNull)
   transactions    Transaction[]
+  photos          PropertyPhoto[]
+  shares          PropertyShare[]
   createdAt       DateTime        @default(now())
   updatedAt       DateTime        @updatedAt
 
@@ -178,6 +180,7 @@ model Customer {
   organization    Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
   owner           User?           @relation("CustomerOwner", fields: [ownerId], references: [id], onDelete: SetNull)
   transactions    Transaction[]
+  propertyShares  PropertyShare[]
   createdAt       DateTime        @default(now())
   updatedAt       DateTime        @updatedAt
 
@@ -261,5 +264,33 @@ model AuthThrottle {
   key       String @id
   attempts  Int @default(1)
   expiresAt DateTime
+  @@index([expiresAt])
+}
+
+// Private image bytes are isolated from the ordinary CRM list response.
+model PropertyPhoto {
+  id         String   @id @default(cuid())
+  propertyId String
+  position   Int
+  bytes      Bytes
+  width      Int
+  height     Int
+  property   Property @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  createdAt  DateTime @default(now())
+
+  @@index([propertyId, position])
+}
+
+model PropertyShare {
+  id         String   @id @default(cuid())
+  tokenHash  String   @unique
+  propertyId String
+  customerId String
+  expiresAt  DateTime
+  property   Property @relation(fields: [propertyId], references: [id], onDelete: Cascade)
+  customer   Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  createdAt  DateTime @default(now())
+
+  @@index([propertyId])
   @@index([expiresAt])
 }
