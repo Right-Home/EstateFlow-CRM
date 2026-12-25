@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 import sharp from "sharp";
+import ExcelJS from "exceljs";
 
 test("mobile login, health, and PWA", async ({ page, request }) => {
   await page.setViewportSize({width:390,height:844});
@@ -18,7 +19,7 @@ test("mobile login, health, and PWA", async ({ page, request }) => {
 });
 
 test("private Right Home workflow with persistent data", async ({ request, page, browser })=>{
-  test.setTimeout(120_000);
+  test.setTimeout(180_000);
   const post=(action:string,data?:unknown,id?:string)=>request.post("/api/crm",{data:{action,data,id}});
   let res=await post("signup",{name:"QA Owner",email:"qa@right-home.test",password:"TestPassword2026!",setupKey:"wrong-key-123456789012345678901234567890"});
   expect(res.status()).toBe(403);
@@ -122,4 +123,95 @@ test("private Right Home workflow with persistent data", async ({ request, page,
   expect((await post("login",{email:"agent@right-home.test",password:"AgentPassword2026!"})).ok()).toBeTruthy();
   expect((await post("property.delete",undefined,propertyId)).status()).toBe(403);
   data=await (await request.get("/api/crm")).json();expect(data.accounts).toHaveLength(2);expect(data.team).toHaveLength(0);
+  // Agent cannot bulk import or publish, but prior CRM access remains.
+  expect((await request.get("/api/import?kind=property")).status()).toBe(403);
+  expect((await post("lead.approve",undefined,"dummy-lead")).status()).toBe(403);
+  expect((await post("property.create",{reference:"DENIED",title:"Denied",type:"APARTMENT",transactionType:"SALE",city:"Cairo",price:1,published:true})).status()).toBe(403);
+  await post("logout");
+  expect((await post("login",{email:"qa@right-home.test",password:"TestPassword2026!"})).ok()).toBeTruthy();
+  // Excel: download actual XLSX template, upload via mobile CRM, preview, skip duplicates/bad rows.
+  const template=await request.get("/api/import?kind=property");expect(template.ok()).toBeTruthy();
+  const workbook=new ExcelJS.Workbook();await workbook.xlsx.load((await template.body()) as unknown as ExcelJS.Buffer);
+  workbook.worksheets[0].addRow(["WEB-1","Website listing","شقة","بيع",2500000,"New Cairo","التجمع الخامس",160,3,2,"PRIVATE OWNER NOTE","متاح"]);
+  workbook.worksheets[0].addRow(["WEB-1","Duplicate","شقة","بيع",2500000,"New Cairo"]);
+  workbook.worksheets[0].addRow(["BAD","Invalid","شقة","بيع",-1,"New Cairo"]);
+  const upload=Buffer.from(await workbook.xlsx.writeBuffer());
+  await page.reload();await page.locator(".mobile-nav").getByRole("button",{name:"العقارات",exact:true}).click();
+  await page.getByRole("button",{name:"استيراد Excel"}).click();
+  await page.getByLabel("ملف Excel").setInputFiles({name:"properties.xlsx",mimeType:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",buffer:upload});
+  await page.getByRole("button",{name:"معاينة وفحص البيانات"}).click();
+  await expect(page.getByRole("button",{name:"استيراد 1 سجل صالح"})).toBeEnabled();
+  await page.getByRole("button",{name:"استيراد 1 سجل صالح"}).click();
+  await expect(page.getByRole("status").filter({hasText:"تم استيراد 1 سجل"}).first()).toBeVisible();
+  await page.getByRole("button",{name:"تم",exact:true}).click();
+  data=await (await request.get("/api/crm")).json();const listing=data.properties.find((p:{reference:string})=>p.reference==="WEB-1");
+  expect(listing).toBeTruthy();expect(listing.published).toBe(false);
+  // Customer import through CSV, no overwrites on repeated phone.
+  const csv=Buffer.from(`name,phone,transactionType,preferredType,preferredCity,preferredDistrict,budgetMax,bedroomsMin,bathroomsMin,areaMin
+Imported Client,01100000001,SALE,APARTMENT,القاهرة الجديدة,التجمع الخامس,3000000,2,2,140
+Duplicate,01100000001,SALE,APARTMENT,New Cairo,,3000000,2,2,140`);
+  await page.locator(".mobile-nav").getByRole("button",{name:"العملاء",exact:true}).click();
+  await page.getByRole("button",{name:"استيراد Excel"}).click();
+  await page.getByLabel("ملف Excel").setInputFiles({name:"customers.csv",mimeType:"text/csv",buffer:csv});
+  await page.getByRole("button",{name:"معاينة وفحص البيانات"}).click();
+  await expect(page.getByRole("button",{name:"استيراد 1 سجل صالح"})).toBeEnabled();
+  await page.getByRole("button",{name:"استيراد 1 سجل صالح"}).click();
+  await page.getByRole("button",{name:"تم",exact:true}).click();
+  data=await (await request.get("/api/crm")).json();const imported=data.customers.find((c:{name:string})=>c.name==="Imported Client");expect(imported.phone).toBe("201100000001");
+  // Match imported customers and properties (Arabic/English city alias), then persist the link.
+  await page.locator(".mobile-nav").getByRole("button",{name:"المطابقات",exact:true}).click();
+  await page.getByLabel("العميل",{exact:true}).selectOption(imported.id);
+  const candidate=page.locator(".match").filter({hasText:"Website listing"});
+  await expect(candidate.getByText("الحي مطابق",{exact:false})).toBeVisible();
+  await expect(candidate.getByText("المساحة مناسبة",{exact:false})).toBeVisible();
+  await candidate.getByRole("button",{name:"ربط العميل بالعقار"}).click();
+  await expect(candidate.getByRole("button",{name:"مرتبط",exact:true})).toBeDisabled();
+  await page.getByRole("button",{name:/الروابط المحفوظة/}).click();
+  await expect(page.getByRole("heading",{name:"Imported Client",exact:true})).toBeVisible();
+  await page.getByLabel("مرحلة الربط").selectOption("VIEWING");
+  await expect(page.getByRole("status").filter({hasText:"تم تحديث مرحلة المتابعة"})).toBeVisible();
+  // Private website listings cannot be read until manager deliberately publishes.
+  const base="http://127.0.0.1:3000";const publicContext=await browser.newContext({viewport:{width:390,height:844},baseURL:base});
+  const publicPage=await publicContext.newPage();
+  expect((await (await publicContext.request.get("/api/website")).json()).total).toBe(0);
+  expect((await post("property.edit",{reference:listing.reference,title:listing.title,type:"APARTMENT",transactionType:"SALE",city:"New Cairo",district:"التجمع الخامس",price:2500000,areaSqm:160,bedrooms:3,bathrooms:2,status:"AVAILABLE",description:"PRIVATE OWNER NOTE",published:true,publicDescription:"Public verified listing",photos:[{jpeg:jpeg.toString("base64")}]},listing.id)).ok()).toBeTruthy();
+  data=await (await request.get("/api/crm")).json();const published=data.properties.find((p:{id:string})=>p.id===listing.id);const webPhoto=published.photos[0].id;
+  const catalogue=await (await publicContext.request.get("/api/website")).json();
+  expect(catalogue.total).toBe(1);expect(catalogue.properties[0].description).toBeUndefined();expect(catalogue.properties[0].ownerId).toBeUndefined();
+  expect((await publicContext.request.get("/api/website/photo/"+webPhoto)).status()).toBe(200);
+  await publicPage.goto("/website");await expect(publicPage.getByText("Website listing",{exact:true})).toBeVisible();
+  expect(await publicPage.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
+  await publicPage.locator(".tabs").getByRole("button",{name:"للإيجار"}).click();
+  await expect(publicPage.getByText("لا توجد عقارات منشورة مطابقة الآن.",{exact:false})).toBeVisible();
+  await publicPage.locator(".tabs").getByRole("button",{name:"للبيع"}).click();
+  await publicPage.getByRole("button",{name:"عرض التفاصيل"}).click();
+  await expect(publicPage.getByText("Public verified listing")).toBeVisible();expect(await publicPage.locator("body").innerText()).not.toContain("PRIVATE OWNER NOTE");
+  await publicPage.getByRole("button",{name:"طلب معاينة / استفسار"}).click();
+  const form=publicPage.locator("#leadForm");await form.getByLabel("الاسم الكامل").fill("Website Buyer");await form.getByLabel("رقم الهاتف").fill("01200000001");await form.getByLabel("أقصى ميزانية").fill("3000000");await form.getByLabel("أوافق على حفظ").check();await form.getByLabel("أوافق على التواصل").check();
+  await form.getByRole("button",{name:"إرسال الطلب"}).click();await expect(publicPage.getByText("تم استلام طلبك بنجاح")).toBeVisible();await publicPage.getByRole("button",{name:"تم",exact:true}).click();
+  data=await (await request.get("/api/crm")).json();const lead=data.websiteLeads.find((l:{name:string})=>l.name==="Website Buyer");
+  expect(lead.propertyId).toBe(listing.id);expect(data.customers.find((c:{name:string})=>c.name==="Website Buyer")).toBeUndefined();
+  await page.reload();await page.locator(".mobile-nav").getByRole("button",{name:"طلبات الموقع",exact:true}).click();
+  await page.getByRole("button",{name:"اعتماد وربط العميل"}).click();await expect(page.getByRole("status").filter({hasText:"تم اعتماد وربط العميل"})).toBeVisible();
+  data=await (await request.get("/api/crm")).json();const buyer=data.customers.find((c:{name:string})=>c.name==="Website Buyer");expect(buyer.whatsappConsent).toBe(true);
+  const saved=data.links.find((l:{customerId:string;propertyId:string})=>l.customerId===buyer.id&&l.propertyId===listing.id);expect(saved.source).toBe("WEBSITE");
+  expect((await post("lead.approve",undefined,lead.id)).status()).toBe(409);
+  // Existing phone: approve links without overwriting customer data or opt-in.
+  expect((await publicContext.request.post("/api/website",{data:{kind:"BUYER",propertyId:listing.id,name:"Unverified change",phone:"01100000001",privacyConsent:true,whatsappConsent:true}})).status()).toBe(201);
+  data=await (await request.get("/api/crm")).json();const duplicateLead=data.websiteLeads.find((l:{name:string})=>l.name==="Unverified change");
+  expect((await post("lead.approve",undefined,duplicateLead.id)).ok()).toBeTruthy();
+  data=await (await request.get("/api/crm")).json();expect(data.customers.filter((c:{phone:string})=>c.phone===imported.phone)).toHaveLength(1);expect(data.customers.find((c:{id:string})=>c.id===imported.id).whatsappConsent).toBe(false);
+  // Seller form enters inbox; approval does not auto-publish.
+  await publicPage.getByRole("button",{name:"أعلن عن عقارك",exact:true}).first().click();
+  await form.getByLabel("الاسم الكامل").fill("Website Seller");await form.getByLabel("رقم الهاتف").fill("01500000001");await form.getByLabel("أوافق على حفظ").check();await form.getByRole("button",{name:"إرسال الطلب"}).click();await expect(publicPage.getByText("تم استلام طلبك بنجاح")).toBeVisible();
+  data=await (await request.get("/api/crm")).json();const seller=data.websiteLeads.find((l:{name:string})=>l.name==="Website Seller");expect(seller.kind).toBe("SELLER");expect((await post("lead.approve",undefined,seller.id)).ok()).toBeTruthy();
+  expect((await post("link.edit",{stage:"VIEWING"},saved.id)).ok()).toBeTruthy();
+  // Required privacy consent and private/sold property ID are rejected.
+  expect((await publicContext.request.post("/api/website",{data:{kind:"BUYER",name:"No consent",phone:"01000000002",privacyConsent:false}})).status()).toBe(400);
+  expect((await publicContext.request.post("/api/website",{data:{kind:"BUYER",propertyId,name:"Sold listing",phone:"01000000002",privacyConsent:true}})).status()).toBe(409);
+  expect((await post("deal.create",{propertyId:listing.id,customerId:buyer.id,amount:2500000,status:"RESERVED"})).ok()).toBeTruthy();
+  expect((await (await publicContext.request.get("/api/website")).json()).total).toBe(0);
+  expect((await publicContext.request.get("/api/website/photo/"+webPhoto)).status()).toBe(404);
+  await publicContext.close();
+
 });
