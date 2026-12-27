@@ -16,6 +16,7 @@ export const dealStatuses = ["LEAD","NEGOTIATION","RESERVED","COMPLETED","CANCEL
 export const loginSchema = z.object({ email: z.string().trim().email().max(254).transform(v=>v.toLowerCase()), password: z.string().min(12).max(128) });
 export const signupSchema = loginSchema.extend({ name: text(120), setupKey: z.string().min(32).max(256) });
 export const propertySchema = z.object({
+landlord:z.string().trim().max(250).nullish(),landlordPhone:z.string().trim().max(250).nullish(),alternatePhone:z.string().trim().max(250).nullish(),privateAddress:z.string().trim().max(250).nullish(),mapAddress:z.string().trim().max(250).nullish(),floor:z.string().trim().max(250).nullish(),finishing:z.string().trim().max(250).nullish(),view:z.string().trim().max(250).nullish(),
   reference: text(40), title: text(), type: z.enum(propertyTypes), transactionType: z.enum(dealTypes),
   price: money, city: text(100), district: opt(100), description: opt(5000),
   bedrooms: count, bathrooms: count, areaSqm: z.number().positive().max(99999999).nullable().default(null),

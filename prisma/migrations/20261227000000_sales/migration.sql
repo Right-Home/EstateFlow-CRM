@@ -1,0 +1,2 @@
+ALTER TABLE "Property" ADD COLUMN "landlord" TEXT, ADD COLUMN "landlordPhone" TEXT, ADD COLUMN "alternatePhone" TEXT, ADD COLUMN "privateAddress" TEXT, ADD COLUMN "mapAddress" TEXT, ADD COLUMN "floor" TEXT, ADD COLUMN "finishing" TEXT, ADD COLUMN "view" TEXT;
+ALTER TABLE "Customer" ADD COLUMN "stage" TEXT NOT NULL DEFAULT 'NEW', ADD COLUMN "nextContact" TIMESTAMP(3), ADD COLUMN "history" JSONB NOT NULL DEFAULT '[]';
