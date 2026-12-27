@@ -1,3 +1,5 @@
+import {MetaError, verifyNumber, checkTemplate, payload, version as graphVersion} from "@/lib/whatsapp/meta";
+import {templateName,preview} from "@/lib/whatsapp/template";
 import { NextRequest, NextResponse } from "next/server";
 import { Prisma } from "@prisma/client";
 import { randomBytes, timingSafeEqual } from "node:crypto";
@@ -49,7 +51,7 @@ export async function GET() {
     ]);
     const staff=await prisma.membership.findMany({where:{...where,isActive:true},select:{userId:true,user:{select:{name:true}}}});
     return response({ staff,tenant,properties,customers,deals,accounts,messages,team,websiteLeads,links });
-  } catch(e) { return failure(e); }
+  } catch(e) { if(e instanceof MetaError)return response({error:e.message},400);return failure(e); }
 }
 const requestSchema = z.object({ action:z.string(), id:z.string().max(100).optional(), data:z.unknown().optional() });
 const serial = { isolationLevel: Prisma.TransactionIsolationLevel.Serializable };
@@ -292,10 +294,27 @@ export async function POST(req: NextRequest) {
         const input=whatsappSchema.parse(data);
         const cloud=input.mode==="CLOUD";
         if(cloud && !process.env.WHATSAPP_TOKEN_ENCRYPTION_KEY) throw new ApiError(503,"يجب إعداد مفتاح تشفير واتساب في الاستضافة أولاً");
+        if(cloud){
+          await throttle("meta:"+organizationId,30);
+          if(Buffer.from(process.env.WHATSAPP_TOKEN_ENCRYPTION_KEY!,"base64").length!==32)throw new ApiError(503,"راجع مفتاح تشفير واتساب في الاستضافة");
+          await verifyNumber(input,input.accessToken);
+        }
         await prisma.whatsAppAccount.create({data:{organizationId,label:input.label,phoneNumber:input.phoneNumber,mode:input.mode,
           phoneNumberId:cloud?input.phoneNumberId:"manual:"+input.phoneNumber,businessAccountId:cloud?input.businessAccountId:"",
           accessTokenEnc:cloud?encryptWhatsAppToken(input.accessToken):"",templateName:cloud?input.templateName:null,templateLanguage:input.templateLanguage}});
         break;
+      }
+      case "account.check":
+      case "account.submit": {
+        admin();
+        await throttle("meta:"+organizationId,30);
+        const a=await prisma.whatsAppAccount.findFirst({where:{...scope,mode:"CLOUD"}});
+        if(!a?.templateName)throw new ApiError(404,"رقم Meta غير موجود");
+        if(action==="account.submit")z.object({confirmed:z.literal(true)}).parse(data);
+        const token=decryptWhatsAppToken(a.accessTokenEnc);
+        const config={...a,templateName:a.templateName};
+        await verifyNumber(config,token);
+        return response({ok:true,message:await checkTemplate(config,token,action==="account.submit")});
       }
       case "account.toggle": {
         admin(); const account=await prisma.whatsAppAccount.findFirst({where:scope}); if(!account) throw new ApiError(404,"الحساب غير موجود");
@@ -316,17 +335,20 @@ export async function POST(req: NextRequest) {
         const result=matchPropertyToCustomer({...customer,budgetMin:customer.budgetMin===null?null:Number(customer.budgetMin),budgetMax:customer.budgetMax===null?null:Number(customer.budgetMax),areaMin:customer.areaMin===null?null:Number(customer.areaMin)},{...property,price:Number(property.price),areaSqm:property.areaSqm===null?null:Number(property.areaSqm)});
         if(!result.matched) throw new ApiError(409,"لم يعد العقار مطابقاً للطلب أو متاحاً");
         await throttle("send:"+organizationId,50);
-        const version=process.env.WHATSAPP_GRAPH_API_VERSION;
+        const version=graphVersion();
         if(!version || !/^v\d+\.\d+$/.test(version) || !/^\d+$/.test(account.phoneNumberId) || !account.templateName) throw new ApiError(503,"أكمل إعدادات Meta والقالب المعتمد");
         const token=decryptWhatsAppToken(account.accessTokenEnc);
+        const config={...account,templateName:account.templateName};
+        await checkTemplate(config,token);
         const amount=Number(property.price).toLocaleString("en-EG",{maximumFractionDigits:2});
-        const message=confirmationText(customer.name,property.title,property.city,amount);
+        const values=[customer.name,property.title+" — "+property.city,amount+" EGP"];
+        const message=account.templateName===templateName?preview(values):confirmationText(customer.name,property.title,property.city,amount);
         const log=await prisma.messageLog.create({data:{whatsappAccountId:account.id,recipientPhone:customer.phone,messageType:"MATCH_TEMPLATE",content:message,status:"QUEUED"}});
         let providerId:string|undefined;
         try {
           const result=await fetch(`https://graph.facebook.com/${version}/${account.phoneNumberId}/messages`,{
             method:"POST",headers:{Authorization:`Bearer ${token}`,"Content-Type":"application/json"},
-            body:JSON.stringify({messaging_product:"whatsapp",to:customer.phone,type:"template",template:{name:account.templateName,language:{code:account.templateLanguage},components:[{type:"body",parameters:[customer.name,property.title+" — "+property.city,amount+" EGP"].map(text=>({type:"text",text}))}]}}),
+            body:JSON.stringify(payload(config,customer.phone,values)),
             signal:AbortSignal.timeout(12000),
           });
           const body=await result.json();
@@ -346,5 +368,5 @@ export async function POST(req: NextRequest) {
       default: throw new ApiError(400,"عملية غير معروفة");
     }
     return response({ok:true});
-  } catch(e) { return failure(e); }
+  } catch(e) { if(e instanceof MetaError)return response({error:e.message},400);return failure(e); }
 }
