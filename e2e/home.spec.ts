@@ -181,6 +181,10 @@ Duplicate,01100000001,SALE,APARTMENT,New Cairo,,3000000,2,2,140`);
   expect((await publicContext.request.get("/api/website/photo/"+webPhoto)).status()).toBe(200);
   await publicPage.goto("/website");await expect(publicPage.getByText("Website listing",{exact:true})).toBeVisible();
   expect(await publicPage.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBeTruthy();
+  await expect(publicPage.locator(".area-pin")).toHaveCount(1);
+  const areaResponse=publicPage.waitForResponse(r=>r.url().includes("areaCity="));
+  await publicPage.locator(".area-pin").click();
+  expect((await (await areaResponse).json()).total).toBe(1);
   await publicPage.locator(".tabs").getByRole("button",{name:"للإيجار"}).click();
   await expect(publicPage.getByText("لا توجد عقارات منشورة مطابقة الآن.",{exact:false})).toBeVisible();
   await publicPage.locator(".tabs").getByRole("button",{name:"للبيع"}).click();
@@ -243,6 +247,34 @@ Duplicate,01100000001,SALE,APARTMENT,New Cairo,,3000000,2,2,140`);
   expect((await post("deal.create",{propertyId:listing.id,customerId:buyer.id,amount:2500000,status:"RESERVED"})).ok()).toBeTruthy();
   expect((await (await publicContext.request.get("/api/website")).json()).total).toBe(0);
   expect((await publicContext.request.get("/api/website/photo/"+webPhoto)).status()).toBe(404);
+  for(const kind of ["customer","property"]){
+    const wb=new ExcelJS.Workbook();
+    await wb.xlsx.load((await (await request.get("/api/import?kind="+kind)).body()) as unknown as ExcelJS.Buffer);
+    const sheet=wb.worksheets[0];
+    if(kind==="property"){
+      sheet.addRow(["","Auto One","شقة","بيع",3500000,"القاهرة"]);
+      sheet.addRow(["","Auto Two","شقة","بيع",3200000,"القاهرة"]);
+      sheet.addRow(["WEB-1","Existing","شقة","بيع",3900000,"القاهرة"]);
+    }else{
+      sheet.addRow(["Client One","01099999991"]);
+      sheet.addRow(["Client Two","01099999992"]);
+      sheet.addRow(["Repeated","+201099999991"]);
+    }
+    const headers={"x-crm-import":"1"};
+    const preview=await request.post("/api/import",{headers,multipart:{kind,file:{name:"real.xlsx",mimeType:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",buffer:Buffer.from(await wb.xlsx.writeBuffer())}}});
+    const checked=await preview.json();expect(checked.valid).toBe(2);
+    const commit=async()=> (await request.post("/api/import",{headers,data:{kind,rows:checked.raw}})).json();
+    expect(await commit()).toMatchObject({imported:2,skipped:1});
+    expect((await commit()).imported).toBe(0);
+  }
+  data=await (await request.get("/api/crm")).json();
+  const codes=data.customers.map((c:{code:string})=>c.code);
+  expect(new Set(codes).size).toBe(codes.length);expect(codes.every((s:string)=>/^C-\d+$/.test(s))).toBe(true);
+  const refs=data.properties.map((p:{reference:string})=>p.reference);
+  expect(refs.filter((s:string)=>/^U-[A-F0-9]+$/.test(s))).toHaveLength(2);expect(new Set(refs).size).toBe(refs.length);
+  expect((await post("property.create",{title:"Manual auto",type:"VILLA",transactionType:"SALE",city:"Cairo",price:2000000})).ok()).toBeTruthy();
+  data=await (await request.get("/api/crm")).json();
+  expect(data.properties[0].reference).toMatch(/^U-\d+$/);
   await publicContext.close();
 
 });

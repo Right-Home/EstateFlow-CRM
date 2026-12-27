@@ -17,10 +17,12 @@ export async function GET(req:NextRequest){
   const max=Number(p.get("max")||0),beds=Number(p.get("beds")||0);
   const page=Math.max(1,Math.min(100,Math.floor(Number(p.get("page"))||1)));
   const where:Prisma.PropertyWhereInput={...publicScope,...(type.success?{type:type.data}:{}),...(operation.success?{transactionType:operation.data}:{}),...(max>0&&Number.isFinite(max)?{price:{lte:max}}:{}),...(Number.isInteger(beds)&&beds>0?{bedrooms:{gte:beds}}:{}),...(q?{OR:[{city:{contains:q,mode:"insensitive"}},{district:{contains:q,mode:"insensitive"}},{title:{contains:q,mode:"insensitive"}},{reference:{contains:q,mode:"insensitive"}}]}:{})};
+  const areas=await prisma.property.groupBy({by:["city","district"],where:{...where,type:"APARTMENT"},_count:{_all:true},_min:{price:true},_max:{areaPoint:true}});
+  if(p.has("areaCity")){where.city=p.get("areaCity")!;where.district=p.get("areaDistrict")||null;where.type="APARTMENT";}
   const sort=p.get("sort");
   const orderBy:Prisma.PropertyOrderByWithRelationInput[]=[sort==="priceAsc"?{price:"asc"}:sort==="priceDesc"?{price:"desc"}:sort==="areaDesc"?{areaSqm:{sort:"desc",nulls:"last"}}:{createdAt:"desc"},{id:"asc"}];
   const [list,total]=await Promise.all([prisma.property.findMany({where,select:publicSelect,orderBy,skip:(page-1)*24,take:24}),prisma.property.count({where})]);
-  return json({properties:list.map(p=>({...p,photos:p.photos.map(photo=>"/api/website/photo/"+photo.id)})),total,page,pageSize:24});
+  return json({areas,properties:list.map(p=>({...p,photos:p.photos.map(photo=>"/api/website/photo/"+photo.id)})),total,page,pageSize:24});
  }catch{return json({error:"تعذر تحميل العقارات الآن. حاول مرة أخرى."},503);}
 }
 export async function POST(req:NextRequest){

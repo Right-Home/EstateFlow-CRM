@@ -133,6 +133,7 @@ export async function POST(req: NextRequest) {
           } else {
             const old=await tx.property.findFirst({where:scope});
             if(!old) throw new ApiError(404,"العقار غير موجود");
+            if(!input.reference)input.reference=old.reference;
             const hasDeal=await tx.transaction.count({where:{organizationId,propertyId:old.id,status:{not:"CANCELLED"}}});
             if(hasDeal && (old.status!==input.status || old.transactionType!==input.transactionType)) throw new ApiError(409,"لا يمكن تغيير نوع أو حالة عقار مرتبط بصفقة؛ عدّل الصفقة");
             if(!hasDeal && !["AVAILABLE","INACTIVE"].includes(input.status)) throw new ApiError(400,"أضف صفقة لتغيير حالة الحجز أو البيع");
