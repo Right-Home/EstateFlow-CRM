@@ -275,6 +275,14 @@ Duplicate,01100000001,SALE,APARTMENT,New Cairo,,3000000,2,2,140`);
   expect((await post("property.create",{title:"Manual auto",type:"VILLA",transactionType:"SALE",city:"Cairo",price:2000000})).ok()).toBeTruthy();
   data=await (await request.get("/api/crm")).json();
   expect(data.properties[0].reference).toMatch(/^U-\d+$/);
+  await page.locator(".mobile-nav").getByRole("button",{name:"واتساب",exact:true}).click();
+  await expect(page.getByText("قالب ترشيح عقار")).toBeVisible();
+  await page.getByRole("button",{name:/ربط رقم Meta/}).click();
+  const modal=page.getByRole("dialog");
+  await expect(modal.getByLabel("Meta Phone Number ID")).toBeVisible();
+  await expect(modal.getByLabel("اسم القالب لدى Meta")).toHaveValue("right_home_match_ar_v1");
+  await expect(modal.getByLabel("Access Token")).toHaveAttribute("type","password");
+  await modal.getByRole("button",{name:"إلغاء"}).click();
   await publicContext.close();
 
 });
