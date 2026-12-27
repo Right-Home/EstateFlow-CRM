@@ -7,7 +7,33 @@ const el=(tag,cls,text)=>{const n=document.createElement(tag);if(cls)n.className
 const money=p=>Number(p).toLocaleString("ar-EG",{maximumFractionDigits:2})+" ج.م";
 const transaction=p=>p.transactionType==="RENT"?"للإيجار":"للبيع";
 function activeButtons(value){document.querySelectorAll("[data-tab],[data-filter]").forEach(b=>{b.classList.toggle("active",(b.dataset.tab||b.dataset.filter)===value);if(b.tagName==="BUTTON")b.setAttribute("aria-pressed",String((b.dataset.tab||b.dataset.filter)===value));});}
-function setFilter(filter,scroll=true){
+let area=null,atlas,points;
+const centers=Object.assign(Object.create(null),{"التجمع الخامس":[30.01,31.43],"الرحاب":[30.06,31.49],"مدينتي":[30.09,31.64],"madinaty":[30.09,31.64],"القاهرة الجديدة":[30.03,31.47],"new cairo":[30.03,31.47],"القاهرة":[30.044,31.236],"cairo":[30.044,31.236],"الشيخ زايد":[30.04,30.98],"6 أكتوبر":[29.94,30.92],"الجيزة":[30.01,31.21],"المعادي":[29.96,31.26],"مدينة نصر":[30.06,31.35],"مصر الجديدة":[30.09,31.33],"الإسكندرية":[31.2,29.92]});
+function drawAreas(rows){
+ const list=$("areaList");list.replaceChildren();
+ if(window.L&&!atlas){
+ atlas=L.map("areasMap",{scrollWheelZoom:false}).setView([30.04,31.3],10);
+ L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:19,attribution:'© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'}).addTo(atlas);
+ points=L.layerGroup().addTo(atlas);
+ }
+ points?.clearLayers();const bounds=[];
+ for(const a of rows){
+ const name=[a.district,a.city].filter(Boolean).join("، ");
+ const selected=area&&area.city===a.city&&area.district===a.district;
+ const choose=()=>{area=a;$("type").value="APARTMENT";load(false);$("propertyGrid").scrollIntoView({behavior:"smooth"});};
+ const b=el("button","chip"+(selected?" active":""),name+" · "+a._count._all+" · من "+money(a._min.price));b.onclick=choose;list.append(b);
+ const pos=a._max.areaPoint?a._max.areaPoint.split(",").map(Number):centers[(a.district||a.city).trim().toLowerCase()];
+ if(!pos||!points)continue;
+ bounds.push(pos);
+ L.marker(pos,{title:name,icon:L.divIcon({className:"area-pin"+(selected?" on":""),html:String(a._count._all),iconSize:[46,34]})}).addTo(points).bindTooltip(document.createTextNode(name+" · من "+money(a._min.price))).on("click",choose);
+ }
+ if(bounds.length)atlas.fitBounds(bounds,{padding:[35,35],maxZoom:13});
+ $("mapNote").textContent=rows.length?"اختر عدد الشقق على الخريطة أو اسم المنطقة لعرض النتائج. العلامات لمراكز المناطق التقريبية."+(bounds.length<rows.length?" بعض المناطق متاحة بالقائمة فقط.":""):"لا توجد شقق منشورة بهذه المواصفات.";
+}
+$("allAreas").onclick=()=>{area=null;$("type").value="APARTMENT";load(false);};
+$("searchForm").addEventListener("submit",()=>{area=null;},true);
+
+function setFilter(filter,scroll=true){area=null;
  state.operation=filter==="sale"?"SALE":filter==="rent"?"RENT":"";
  const desired={villa:"VILLA",apartment:"APARTMENT",commercial:"COMMERCIAL"}[filter]||"";
  $("type").value=desired;activeButtons(filter);load(false);if(scroll)$("properties").scrollIntoView({behavior:"smooth"});
@@ -26,6 +52,7 @@ async function load(append=false){
  for(const [key,val] of Object.entries({q:$("q").value.trim(),operation:state.operation,type:$("type").value,beds:$("beds").value,max:$("maxPrice").value}))if(val)params.set(key,val);
  $("resultText").textContent="جارٍ تحميل العقارات...";$("loadMore").disabled=true;
  try{
+  if(area){params.set("areaCity",area.city);params.set("areaDistrict",area.district||"");}
   const res=await fetch("/api/website?"+params,{cache:"no-store"});const body=await res.json();if(seq!==state.seq)return;
   if(!res.ok)throw Error(body.error||"تعذر تحميل العقارات");
   if(!append){state.properties.clear();$("propertyGrid").replaceChildren();}
@@ -34,7 +61,7 @@ async function load(append=false){
   if(!state.properties.size)$("propertyGrid").append(el("div","empty-result","لا توجد عقارات منشورة مطابقة الآن. أرسل طلبك وسنساعدك في البحث."));
   $("loadMore").hidden=state.properties.size>=body.total;$("loadMore").disabled=false;
   const cities=[...new Set([...state.properties.values()].map(p=>p.city).filter(Boolean))];
-  renderCities(cities);
+  renderCities(cities);if(!append)drawAreas(body.areas||[]);
  }catch(e){if(seq!==state.seq)return;$("resultText").textContent="تعذر تحميل العقارات";if(!append)$("propertyGrid").replaceChildren(el("div","empty-result",e.message));$("loadMore").hidden=true;}
 }
 function renderCities(cities){const grid=$("cityGrid");grid.replaceChildren();for(const city of cities.slice(0,12)){const b=el("button","city-tile",city);b.type="button";b.append(el("small","","عرض العقارات ←"));b.addEventListener("click",()=>{$("q").value=city;setFilter("all");});grid.append(b);}if(!cities.length)grid.append(el("p","location","ستظهر المناطق فور نشر العقارات المتاحة."));}

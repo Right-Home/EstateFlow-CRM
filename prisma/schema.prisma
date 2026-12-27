@@ -134,6 +134,7 @@ model Subscription {
 }
 
 model Property {
+  areaPoint String?
   landlord String?
   landlordPhone String?
   alternatePhone String?
@@ -178,6 +179,7 @@ model Property {
 }
 
 model Customer {
+  code String @unique @default(dbgenerated())
   stage String @default("NEW")
   nextContact DateTime?
   history Json @default("[]")

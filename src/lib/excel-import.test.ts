@@ -19,3 +19,15 @@ test("rejects missing columns, oversized workbooks, malformed ZIP and formulas",
  const wb=new ExcelJS.Workbook();const sheet=wb.addWorksheet("Properties");sheet.addRow(["reference","title","type","transactionType","price","city"]);sheet.addRow(["R1","Test","APARTMENT","SALE",{formula:"1+1",result:2},"Cairo"]);
  const rows=await readImportWorkbook("property",Buffer.from(await wb.xlsx.writeBuffer()),"formula.xlsx");expect(checkImportRows("property",rows,new Set())[0].error).toContain("معادلة");
 });
+test("500 code-free units, repeated files and row limit",async()=>{
+ const lines=["title,type,transactionType,price,city",...Array.from({length:500},(_,i)=>"Unit "+i+",APARTMENT,SALE,500000,Cairo")];
+ const read=()=>readImportWorkbook("property",Buffer.from(lines.join("\n")),"stock.csv");
+ const rows=await read();
+ const checked=checkImportRows("property",rows,new Set());
+ const keys=new Set(checked.map(r=>r.key));
+ expect(keys.size).toBe(500);
+ expect(checked.every(r=>!r.error)).toBe(true);
+ expect(checkImportRows("property",rows,keys).every(r=>r.error)).toBe(true);
+ lines.push("Extra,APARTMENT,SALE,500000,Cairo");
+ await expect(read()).rejects.toThrow();
+});
