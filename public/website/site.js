@@ -40,6 +40,13 @@ async function load(append=false){
 function renderCities(cities){const grid=$("cityGrid");grid.replaceChildren();for(const city of cities.slice(0,12)){const b=el("button","city-tile",city);b.type="button";b.append(el("small","","عرض العقارات ←"));b.addEventListener("click",()=>{$("q").value=city;setFilter("all");});grid.append(b);}if(!cities.length)grid.append(el("p","location","ستظهر المناطق فور نشر العقارات المتاحة."));}
 function openProperty(id){
  const p=state.properties.get(id);if(!p)return;state.selected=p;
+ const box=$("addressMap");box.replaceChildren();
+ const specs=document.createElement("p");specs.textContent=[p.floor&&"الدور "+p.floor,p.finishing,p.view].filter(Boolean).join(" · ");box.append(specs);
+ if(p.mapAddress){
+ const q=encodeURIComponent([p.mapAddress,p.district,p.city,"مصر"].filter(Boolean).join(", "));
+ const link=document.createElement("a");link.href="https://www.google.com/maps/search/?api=1&query="+q;link.target="_blank";link.rel="noopener noreferrer";link.textContent="فتح في خرائط Google · "+p.mapAddress;
+ const frame=document.createElement("iframe");frame.title="خريطة العقار";frame.loading="lazy";frame.referrerPolicy="no-referrer";frame.style.cssText="width:100%;height:240px;border:0;border-radius:16px;margin:12px 0";frame.src="https://www.google.com/maps?q="+q+"&output=embed";box.append(link,frame);
+ }
  $("modalTitle").textContent=p.title;$("modalStatus").textContent=transaction(p)+" · "+p.reference;$("modalPrice").textContent=money(p.price);$("modalLocation").textContent=[p.city,p.district].filter(Boolean).join(" · ");$("modalDesc").textContent=p.publicDescription||"تواصل معنا للاستفسار عن تفاصيل العقار.";
  $("modalImg").hidden=!p.photos.length;$("modalPlaceholder").hidden=!!p.photos.length;if(p.photos.length)$("modalImg").src=p.photos[0];
  $("modalDetails").replaceChildren();for(const [label,value] of [["النوع",types[p.type]],["المساحة",p.areaSqm?Number(p.areaSqm)+" م²":null],["غرف النوم",p.bedrooms],["الحمامات",p.bathrooms],["كود العقار",p.reference]]){if(value==null)continue;const d=el("div","detail");d.append(el("small","",label),el("b","",value));$("modalDetails").append(d);}

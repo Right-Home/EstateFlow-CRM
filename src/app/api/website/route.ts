@@ -8,7 +8,7 @@ export const runtime="nodejs";
 export const dynamic="force-dynamic";
 const json=(body:unknown,status=200)=>NextResponse.json(body,{status,headers:{"Cache-Control":"no-store"}});
 const publicScope={published:true,status:"AVAILABLE",organization:{slug:"right-home",status:{in:["ACTIVE","TRIAL"]}}} satisfies Prisma.PropertyWhereInput;
-const publicSelect={id:true,reference:true,title:true,type:true,transactionType:true,price:true,city:true,district:true,publicDescription:true,bedrooms:true,bathrooms:true,areaSqm:true,photos:{select:{id:true},orderBy:{position:"asc"}}} satisfies Prisma.PropertySelect;
+const publicSelect={mapAddress:true,floor:true,finishing:true,view:true,id:true,reference:true,title:true,type:true,transactionType:true,price:true,city:true,district:true,publicDescription:true,bedrooms:true,bathrooms:true,areaSqm:true,photos:{select:{id:true},orderBy:{position:"asc"}}} satisfies Prisma.PropertySelect;
 export async function GET(req:NextRequest){
  try {
   const p=req.nextUrl.searchParams;

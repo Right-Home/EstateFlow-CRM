@@ -134,6 +134,15 @@ model Subscription {
 }
 
 model Property {
+  landlord String?
+  landlordPhone String?
+  alternatePhone String?
+  privateAddress String?
+  mapAddress String?
+  floor String?
+  finishing String?
+  view String?
+
   id              String          @id @default(cuid())
   organizationId  String
   reference       String
@@ -169,6 +178,9 @@ model Property {
 }
 
 model Customer {
+  stage String @default("NEW")
+  nextContact DateTime?
+  history Json @default("[]")
   id              String          @id @default(cuid())
   organizationId  String
   name            String

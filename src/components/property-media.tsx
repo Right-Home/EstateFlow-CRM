@@ -58,7 +58,7 @@ export function PhotoEditor({photos,onChange,onBusy,disabled}:{photos:DraftPhoto
   const input=useRef<HTMLInputElement>(null);
   const add=async(files:File[])=>{
     setError("");
-    if(files.length+photos.length>MAX_PHOTOS){setError("يمكن إضافة 6 صور بحد أقصى.");return;}
+    if(files.length+photos.length>MAX_PHOTOS){setError("يمكن إضافة 15 صورة بحد أقصى.");return;}
     setLoading(true);onBusy(true);
     try {
       const next:DraftPhoto[]=[];

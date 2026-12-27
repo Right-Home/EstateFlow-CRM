@@ -1,5 +1,5 @@
-export const MAX_PHOTOS = 6;
-export const MAX_PHOTO_BYTES = 350 * 1024;
+export const MAX_PHOTOS = 15;
+export const MAX_PHOTO_BYTES = 180 * 1024;
 export const MAX_PHOTO_DIMENSION = 1600;
 export const SHARE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const PHOTO_PATH = (id: string) => "/api/photos/" + encodeURIComponent(id);

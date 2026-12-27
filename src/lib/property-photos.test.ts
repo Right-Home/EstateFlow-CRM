@@ -22,7 +22,7 @@ test("limits six photos, rejects duplicate IDs, preserves order and supports old
   const jpeg=(await sample()).toString("base64");
   const result=await preparePhotos([{id:"old"},{jpeg}]);
   expect(result?.[0]).toEqual({id:"old"});expect(result?.[1]).toMatchObject({width:64,height:48});
-  await expect(preparePhotos(Array.from({length:7},()=>({jpeg})))).rejects.toThrow();
+  await expect(preparePhotos(Array.from({length:16},()=>({jpeg})))).rejects.toThrow();
   await expect(preparePhotos([{id:"old"},{id:"old"}])).rejects.toThrow();
 });
 test("WhatsApp link has exact recipient and encoded text",()=>{
